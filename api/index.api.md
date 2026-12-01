@@ -6607,6 +6607,7 @@ export function serveAcp(agent: SimpleAgent, options: ServeAcpOptions): Promise<
 export interface ServeAcpOptions {
     input: AsyncIterable<string>;
     store?: Required<AgentStore>;
+    verification?: Omit<VerifyWorkspaceOptions, 'signal' | 'repair' | 'onCheck'>;
     write: (line: string) => void;
 }
 
@@ -8215,7 +8216,25 @@ export type VectorMemoryProvider = MemoryProvider & {
 };
 
 // @public
-export const VERSION = "1.0.0-alpha.137";
+export function verifyWorkspace(options: VerifyWorkspaceOptions): Promise<WorkspaceVerificationReport>;
+
+// @public
+export interface VerifyWorkspaceOptions {
+    cwd: string;
+    env?: NodeJS.ProcessEnv;
+    fingerprint: (signal?: AbortSignal) => Promise<string>;
+    onCheck?: (event: {
+        attempt: number;
+        fingerprint: string;
+        check: WorkspaceCheckEvidence;
+    }) => void;
+    profile: WorkspaceVerificationProfile;
+    repair?: (attempt: Readonly<WorkspaceVerificationAttempt>, signal?: AbortSignal) => Promise<void | false>;
+    signal?: AbortSignal;
+}
+
+// @public
+export const VERSION = "1.0.0-alpha.138";
 
 // @public
 export function warnUnknownContextWindow(feature: string, model: string | undefined, assumed: number): void;
@@ -8358,6 +8377,16 @@ export function withSubagentOptions<T extends Subagents>(subagents: T, options: 
 export type Workspace = FsProvider & ShellProvider;
 
 // @public
+export interface WorkspaceCheckEvidence {
+    durationMs: number;
+    exitCode: number | null;
+    id: string;
+    status: 'passed' | 'failed' | 'timed_out' | 'unavailable' | 'cancelled';
+    stderr: string;
+    stdout: string;
+}
+
+// @public
 export class WorkspaceCheckpoints {
     constructor(fs: FsProvider, options?: WorkspaceCheckpointsOptions);
     clear(options?: {
@@ -8428,6 +8457,34 @@ export interface WorkspaceStat {
     size: number;
     // (undocumented)
     type: WorkspaceEntryType;
+}
+
+// @public
+export interface WorkspaceVerificationAttempt {
+    checks: readonly WorkspaceCheckEvidence[];
+    fingerprint: string;
+}
+
+// @public
+export interface WorkspaceVerificationCheck {
+    args: readonly string[];
+    executable: string;
+    id: string;
+    timeoutMs?: number;
+}
+
+// @public
+export interface WorkspaceVerificationProfile {
+    checks: readonly WorkspaceVerificationCheck[];
+    maxRepairs?: number;
+    version: 1;
+}
+
+// @public
+export interface WorkspaceVerificationReport {
+    attempts: readonly WorkspaceVerificationAttempt[];
+    reason?: 'no-checks' | 'workspace-changed' | 'checks-failed' | 'repair-incomplete';
+    status: 'verified' | 'unverified' | 'failed' | 'cancelled';
 }
 
 // (No @packageDocumentation comment for this package)
