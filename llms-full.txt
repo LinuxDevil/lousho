@@ -1407,6 +1407,35 @@ Connector sign-in requests expose `_meta["lousho.com/interaction"] = "sign-in"`
 on the permission request. Clients can use these fields to distinguish an
 input request from ordinary text or permission checks.
 
+## Coding profile
+
+An agent module can export `createCodingAgentConfig({ root, agent, verificationChecks })`
+as its default export. The coding profile discovers files using workspace tools
+and uses `propose_edit` and `apply_edit` for changes. The proposal carries the
+workspace-relative path, exact removed and added text, and an opaque ID. Show the
+proposal diff when asking for approval. The apply tool checks that the workspace
+still matches the proposal and rejects stale changes.
+
+Proposals are local to the running agent process. After restarting the
+process, prepare and approve a new proposal. The first coding profile uses
+one lead agent and protects npm manifests during verification. Lockfile
+updates require a package-manager operation.
+
+Verification preflight checks the workspace root, profile, and executable
+availability before the model starts. For npm script checks, the CLI pins
+the selected script and its pre/post hooks for the connection. Missing
+prerequisites or changed commands block verification.
+
+Each prompt emits `_lousho.com/task_outcome` with its own `runId` and
+`sessionId`. The status can be verified, unverified, blocked, failed,
+cancelled, or waiting-for-input. Verification notifications carry the
+same `runId` so clients can associate the check report with the prompt.
+
+For headless use, call `runCodingTask({ root, agent, task, verification, approve })`.
+The same coding and ACP coordinator drives its approval and verification.
+Omitting the approval callback rejects every proposed write. One call
+completes one prompt. A task that needs input returns a waiting status.
+
 # Agent directories
 
 Source: docs/agent-directories.md

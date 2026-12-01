@@ -6,6 +6,7 @@
  */
 import { readFile } from 'node:fs/promises';
 import { gitWorkspaceFingerprint } from '../execution/gitWorkspaceFingerprint';
+import { workspaceVerificationReadiness } from '../execution/workspaceVerificationReadiness';
 import type { WorkspaceVerificationProfile } from '../execution/verifyWorkspace';
 import * as readline from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
@@ -56,7 +57,12 @@ export async function runAcp(args: string[], io: AcpIo = { stdin: process.stdin,
     }
     const cwd = process.cwd();
     const profile = parsed.verify === undefined ? undefined : JSON.parse(await readFile(parsed.verify, 'utf8')) as WorkspaceVerificationProfile;
-    const verification = profile === undefined ? undefined : { cwd, profile, fingerprint: (signal?: AbortSignal) => gitWorkspaceFingerprint(cwd, signal) };
+    const verification = profile === undefined ? undefined : {
+      cwd,
+      profile,
+      ensureReady: workspaceVerificationReadiness(cwd, profile),
+      fingerprint: (signal?: AbortSignal) => gitWorkspaceFingerprint(cwd, signal),
+    };
     const agent = await buildAgent(parsed.path, io, parsed.model, 'acp');
     const input = readline.createInterface({ input: io.stdin, crlfDelay: Infinity });
     try {

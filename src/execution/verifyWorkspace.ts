@@ -50,9 +50,9 @@ export interface WorkspaceVerificationAttempt {
 /** Final verification outcome and supporting evidence. */
 export interface WorkspaceVerificationReport {
   /** Overall result of the configured verification checks. */
-  status: 'verified' | 'unverified' | 'failed' | 'cancelled';
+  status: 'verified' | 'unverified' | 'blocked' | 'failed' | 'cancelled';
   /** Why the workspace did not earn verified status, when applicable. */
-  reason?: 'no-checks' | 'workspace-changed' | 'checks-failed' | 'repair-incomplete';
+  reason?: 'no-checks' | 'workspace-changed' | 'checks-failed' | 'repair-incomplete' | 'check-unavailable';
   /** Attempts in chronological order. */
   attempts: readonly WorkspaceVerificationAttempt[];
 }
@@ -71,16 +71,19 @@ export interface VerifyWorkspaceOptions {
   signal?: AbortSignal;
   /** Environment overrides for checks. Model and connector credentials are not inherited by default. */
   env?: NodeJS.ProcessEnv;
+  /** Rechecks host-approved prerequisites immediately before executing a check. */
+  ensureReady?: (check?: WorkspaceVerificationCheck) => Promise<void>;
   /** Receives each check result with its one-based attempt number. */
   onCheck?: (event: { attempt: number; fingerprint: string; check: WorkspaceCheckEvidence }) => void;
 }
 
 async function executeCheck(
   check: WorkspaceVerificationCheck,
-  { cwd, env, signal }: VerifyWorkspaceOptions
+  { cwd, env, signal, ensureReady }: VerifyWorkspaceOptions
 ): Promise<WorkspaceCheckEvidence> {
   const start = performance.now();
   try {
+    await ensureReady?.(check);
     const result = await runFileCommand(check.executable, check.args, {
       cwd,
       env: Object.fromEntries(
@@ -104,21 +107,30 @@ async function executeCheck(
   }
 }
 
-/** Checks the current workspace after an agent turn and optionally repairs failed checks. */
-export async function verifyWorkspace(options: VerifyWorkspaceOptions): Promise<WorkspaceVerificationReport> {
-  const { profile, fingerprint, signal, repair } = options;
-  const maxRepairs = profile.maxRepairs ?? 1;
-  if (profile.version !== 1 || !Number.isSafeInteger(maxRepairs) || maxRepairs < 0) {
+/** Rejects malformed or unsupported host verification profiles. */
+export function validateWorkspaceVerificationProfile(profile: WorkspaceVerificationProfile): void {
+  const maxRepairs = profile?.maxRepairs ?? 1;
+  if (profile?.version !== 1 || !Array.isArray(profile.checks) || !Number.isSafeInteger(maxRepairs) || maxRepairs < 0) {
     throw new Error('Expected verification profile version 1 and a non-negative integer repair limit.');
   }
   const ids = new Set<string>();
   for (const check of profile.checks) {
-    if (!check.id || ids.has(check.id) || !check.executable ||
+    if (!check || typeof check.id !== 'string' || !check.id || ids.has(check.id) ||
+        typeof check.executable !== 'string' || !check.executable || !Array.isArray(check.args) ||
+        check.args.some((argument: unknown) => typeof argument !== 'string' || argument.includes('\0')) ||
         (check.timeoutMs !== undefined && (!Number.isSafeInteger(check.timeoutMs) || check.timeoutMs < 1 || check.timeoutMs > 2_147_483_647))) {
       throw new Error('Verification checks require unique IDs, executables and valid timeouts.');
     }
     ids.add(check.id);
   }
+
+}
+
+/** Checks the current workspace after an agent turn and optionally repairs failed checks. */
+export async function verifyWorkspace(options: VerifyWorkspaceOptions): Promise<WorkspaceVerificationReport> {
+  const { profile, fingerprint, signal, repair } = options;
+  validateWorkspaceVerificationProfile(profile);
+  const maxRepairs = profile.maxRepairs ?? 1;
 
   const attempts: WorkspaceVerificationAttempt[] = [];
   if (signal?.aborted) return { status: 'cancelled', attempts };
@@ -138,6 +150,7 @@ export async function verifyWorkspace(options: VerifyWorkspaceOptions): Promise<
     if (signal?.aborted) return { status: 'cancelled', attempts };
     const after = await fingerprint(signal);
     if (signal?.aborted) return { status: 'cancelled', attempts };
+    if (checks.some((check) => check.status === 'unavailable')) return { status: 'blocked', reason: 'check-unavailable', attempts };
     if (after !== before) return { status: 'unverified', reason: 'workspace-changed', attempts };
     if (checks.every((check) => check.status === 'passed')) return { status: 'verified', attempts };
 

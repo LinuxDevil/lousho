@@ -10,7 +10,7 @@ import type { AgentEvent, AgentEventOf, AgentEventType } from '../execution/agen
 import type { AgentSession } from '../session/AgentSession';
 import type { AgentStore } from '../storage/agentStore';
 import { newId } from '../utils/id';
-import { verifyWorkspace, type VerifyWorkspaceOptions } from '../execution/verifyWorkspace';
+import { verifyWorkspace, type VerifyWorkspaceOptions, type WorkspaceVerificationReport } from '../execution/verifyWorkspace';
 import { SDKError } from '../execution/errors';
 
 /** Options of {@link serveAcp}. */
@@ -43,7 +43,7 @@ interface AcpSession {
 type Paused = AgentEventOf<'approval.requested'>;
 interface Outcome {
   finishReason: string;
-  paused?: Paused;
+  paused?: Paused[];
   error?: string;
   question?: { id: string; text: string; choices: readonly string[] };
 }
@@ -180,7 +180,7 @@ class AcpConnection {
     for await (const event of events) {
       const payload = event.subagent ? undefined : (UPDATES[event.type] as ((e: AgentEvent) => Json | undefined) | undefined)?.(event);
       if (payload) this.update(sessionId, payload);
-      if (event.type === 'approval.requested') outcome.paused = event;
+      if (event.type === 'approval.requested') (outcome.paused ??= []).push(event);
       if (event.type === 'error') outcome.error = event.error.message;
       if (event.type === 'run.done') outcome.finishReason = event.finishReason;
     }
@@ -236,25 +236,37 @@ class AcpConnection {
     session.question = undefined;
     const events = question ? approvals.streamAnswer({ id: question, answer: input }, { signal }) : session.sdk.stream(input, { signal });
     let outcome = await this.relay(sessionId, events);
-    while (outcome.paused) {
-      const { paused } = outcome;
+    const waiting = new Map<string, Paused>();
+    const decided = new Set<string>();
+    while (!signal.aborted) {
+      for (const paused of outcome.paused ?? []) {
+        if (!decided.has(paused.approvalId)) waiting.set(paused.approvalId, paused);
+      }
+      if (outcome.finishReason !== 'awaiting-approval' && !outcome.paused?.length) break;
+      const paused = waiting.values().next().value;
+      if (!paused) {
+        throw new SDKError('The agent is waiting for an approval that ACP could not recover.', 'LOUSHO_AGENT_EXECUTION_FAILED');
+      }
+      waiting.delete(paused.approvalId);
+      decided.add(paused.approvalId);
       if (paused.kind === 'question') return this.ask(sessionId, session, paused);
       if (paused.kind === 'sign-in') {
         outcome = await this.signIn(sessionId, paused, signal);
         continue;
       }
       const approved = await this.permit(sessionId, paused, signal);
-      // After a cancel the decision runs under the aborted signal: it settles the approval and stops at once.
+      // A partial decision can leave the other calls paused without re-emitting their events.
       outcome = await this.relay(sessionId, approvals.streamResolve({ id: paused.approvalId, approved }, { signal }));
     }
     return outcome;
   }
 
-  private async verifyTurn(sessionId: string, session: AcpSession, signal: AbortSignal): Promise<Outcome['question']> {
+  private async verifyTurn(sessionId: string, runId: string, session: AcpSession, signal: AbortSignal):
+    Promise<{ question: Outcome['question']; report: WorkspaceVerificationReport } | undefined> {
     if (!this.verification) return;
     const notify = (event: Json) => this.send({
       method: '_lousho.com/verification',
-      params: { sessionId, ...event },
+      params: { sessionId, runId, ...event },
     });
     notify({ type: 'started' });
     let question: Outcome['question'];
@@ -277,7 +289,7 @@ class AcpConnection {
       },
     });
     notify({ type: 'finished', report });
-    return question;
+    return { question, report };
   }
 
   /** `session/prompt`: one turn at a time per session; resolves to its ACP stop reason. */
@@ -286,22 +298,44 @@ class AcpConnection {
     const input = promptText(params.prompt);
     if (session.abort) throw new RpcError(-32600, `Session '${sessionId}' is already running a prompt.`);
     const controller = (session.abort = new AbortController());
+    const runId = newId();
+    const terminal = (status: string, reason?: string) => this.send({
+      method: '_lousho.com/task_outcome',
+      params: { sessionId, runId, status, ...(reason && { reason }) },
+    });
     try {
-      const outcome = await this.turn(sessionId, session, input, controller.signal);
-      if (controller.signal.aborted) return { stopReason: 'cancelled' };
-      if (outcome.finishReason === 'error') throw new SDKError(outcome.error ?? 'The run failed.', 'LOUSHO_AGENT_EXECUTION_FAILED');
-      if (outcome.finishReason === 'stop' && !session.question) {
+      if (this.verification) {
         try {
-          outcome.question = await this.verifyTurn(sessionId, session, controller.signal);
+          await this.verification.ensureReady?.();
+          await this.verification.fingerprint(controller.signal);
         } catch (error) {
-          if (!controller.signal.aborted) throw error;
+          if (controller.signal.aborted) throw error;
+          terminal('blocked', error instanceof Error ? error.message : String(error));
+          return { stopReason: 'end_turn', _meta: { 'lousho.com/blocked': true } };
         }
       }
-      if (controller.signal.aborted) return { stopReason: 'cancelled' };
+      const outcome = await this.turn(sessionId, session, input, controller.signal);
+      controller.signal.throwIfAborted();
+      if (outcome.finishReason === 'error') throw new SDKError(outcome.error ?? 'The run failed.', 'LOUSHO_AGENT_EXECUTION_FAILED');
+      const verification = outcome.finishReason === 'stop' && !session.question
+        ? await this.verifyTurn(sessionId, runId, session, controller.signal)
+        : undefined;
+      controller.signal.throwIfAborted();
+      const question = outcome.question ?? verification?.question;
+      if (question) terminal('waiting-for-input');
+      else if (verification) terminal(verification.report.status, verification.report.reason);
+      else terminal('unverified', outcome.finishReason === 'stop' ? 'no-checks' : outcome.finishReason);
       return {
         stopReason: STOP_REASONS[outcome.finishReason] ?? 'end_turn',
-        ...(outcome.question && { _meta: { 'lousho.com/question': outcome.question } }),
+        ...(question && { _meta: { 'lousho.com/question': question } }),
       };
+    } catch (error) {
+      if (controller.signal.aborted) {
+        terminal('cancelled');
+        return { stopReason: 'cancelled' };
+      }
+      terminal('failed', 'run-error');
+      throw error;
     } finally {
       session.abort = undefined;
     }

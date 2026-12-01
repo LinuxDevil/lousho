@@ -156,3 +156,6 @@ export * from './server/routeHandler';
 // shared-memory client when LOUSHO_OBSERVE names a collector; `hubTools()`
 // adapts it into hub_publish/hub_query agent tools.
 export { hub, hubTools, HUB_SCOPES, type Hub, type HubOptions, type HubEntry, type HubScope, type HubPublishInput, type HubQuery } from './observe/hubClient';
+
+export { createCodingAgentConfig, type CodingAgentOptions } from './coding/codingAgent';
+export { runCodingTask, type CodingTaskOutcome, type RunCodingTaskOptions } from './coding/runCodingTask';

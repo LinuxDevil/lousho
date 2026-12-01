@@ -1557,6 +1557,21 @@ export interface CodeModeOptions {
 }
 
 // @public
+export interface CodingAgentOptions {
+    agent: CreateAgentConfig;
+    root: string;
+    verificationChecks?: readonly string[];
+}
+
+// @public
+export interface CodingTaskOutcome {
+    reason?: string;
+    runId: string;
+    status: 'verified' | 'unverified' | 'blocked' | 'failed' | 'cancelled' | 'waiting-for-input';
+    verification?: WorkspaceVerificationReport;
+}
+
+// @public
 export interface CommandCheckOptions {
     timeoutMs?: number;
 }
@@ -1859,6 +1874,9 @@ export interface CreateAutoApproveOptions {
     threshold?: number;
     timeoutMs?: number;
 }
+
+// @public
+export function createCodingAgentConfig(input: CodingAgentOptions): CreateAgentConfig;
 
 // @public
 export function createCommandCheck(name: string, cwd: string, command: string, args: string[], options?: CommandCheckOptions): PatchCheck;
@@ -6172,6 +6190,21 @@ export interface RouteHandlers {
 export const RUN_CONFIG_KEY = "loushoRunConfig";
 
 // @public
+export function runCodingTask(input: RunCodingTaskOptions): Promise<CodingTaskOutcome>;
+
+// @public
+export interface RunCodingTaskOptions extends Omit<CodingAgentOptions, 'verificationChecks'> {
+    approve?: (proposal: {
+        path: string;
+        before: string;
+        after: string;
+    }) => boolean | Promise<boolean>;
+    signal?: AbortSignal;
+    task: string;
+    verification?: WorkspaceVerificationProfile;
+}
+
+// @public
 export interface RunConfigContext {
     input: AgentInput;
     metadata?: Record<string, unknown>;
@@ -8196,6 +8229,9 @@ export interface Usage {
 }
 
 // @public
+export function validateWorkspaceVerificationProfile(profile: WorkspaceVerificationProfile): void;
+
+// @public
 export class ValidationError extends SDKError {
     constructor(message: string, errors?: Record<string, string[]> | undefined, code?: ErrorCode);
     // (undocumented)
@@ -8221,6 +8257,7 @@ export function verifyWorkspace(options: VerifyWorkspaceOptions): Promise<Worksp
 // @public
 export interface VerifyWorkspaceOptions {
     cwd: string;
+    ensureReady?: (check?: WorkspaceVerificationCheck) => Promise<void>;
     env?: NodeJS.ProcessEnv;
     fingerprint: (signal?: AbortSignal) => Promise<string>;
     onCheck?: (event: {
@@ -8483,8 +8520,8 @@ export interface WorkspaceVerificationProfile {
 // @public
 export interface WorkspaceVerificationReport {
     attempts: readonly WorkspaceVerificationAttempt[];
-    reason?: 'no-checks' | 'workspace-changed' | 'checks-failed' | 'repair-incomplete';
-    status: 'verified' | 'unverified' | 'failed' | 'cancelled';
+    reason?: 'no-checks' | 'workspace-changed' | 'checks-failed' | 'repair-incomplete' | 'check-unavailable';
+    status: 'verified' | 'unverified' | 'blocked' | 'failed' | 'cancelled';
 }
 
 // (No @packageDocumentation comment for this package)
