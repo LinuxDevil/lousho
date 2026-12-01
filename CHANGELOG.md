@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-alpha.139] - 2026-12-01
+
 - Add an approval-gated coding profile and a headless coding-task API with scoped edit proposals and stale-content checks.
 - Resolve every ACP approval in a batch and report task outcomes independently of prompt stop reasons.
 - Validate verification prerequisites before edits and block checks when approved npm scripts change.

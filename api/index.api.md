@@ -8271,7 +8271,7 @@ export interface VerifyWorkspaceOptions {
 }
 
 // @public
-export const VERSION = "1.0.0-alpha.138";
+export const VERSION = "1.0.0-alpha.139";
 
 // @public
 export function warnUnknownContextWindow(feature: string, model: string | undefined, assumed: number): void;
