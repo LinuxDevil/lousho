@@ -130,3 +130,42 @@ await serveAcp(agent, {
 
 Pass `store` to keep the ACP sessions' transcripts in an `AgentStore` (for
 example a `SqliteStore`); by default they use the agent's own `store`, or memory.
+
+## Workspace verification
+
+Use `lousho acp <agent> --verify <profile.json>` from the Git workspace root to
+run host-approved checks after a normal prompt turn. The profile is a trusted
+configuration file. Its commands execute in the workspace with literal
+arguments and a limited environment.
+
+```json
+{
+  "version": 1,
+  "maxRepairs": 1,
+  "checks": [
+    { "id": "lint", "executable": "npm", "args": ["run", "lint"] },
+    { "id": "build", "executable": "npm", "args": ["run", "build"], "timeoutMs": 120000 }
+  ]
+}
+```
+
+On a failed check, Lousho can pass the check output back to the same agent
+session for a repair and then run the checks again. Verification compares
+Git-visible workspace inputs before and after the checks, including dirty
+and untracked files and excluding ignored outputs. The verification report
+describes the configured checks for that snapshot. ACP's stop reason still
+describes the prompt turn.
+
+The initialize response exposes `_meta["lousho.com/verification"] = 1` when
+configured. The opt-in `_lousho.com/verification` notification has a
+`sessionId` and one of these types:
+
+- `started` when verification begins.
+- `check` with the attempt number, fingerprint and check evidence.
+- `finished` with the final verification report.
+
+A turn paused on a question also includes `_meta["lousho.com/question"]` with
+the question ID, text and choices. The next prompt still carries the answer.
+Connector sign-in requests expose `_meta["lousho.com/interaction"] = "sign-in"`
+on the permission request. Clients can use these fields to distinguish an
+input request from ordinary text or permission checks.

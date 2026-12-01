@@ -151,3 +151,4 @@ export type { AgentDrift, AgentDriftMode, AgentFingerprint } from './agentFinger
 export { InputQueue } from './inputQueue';
 export type { EnqueueResult, SteerResult } from './inputQueue';
 export { emptyRunUsage } from './runUsage';
+export * from './verifyWorkspace';
