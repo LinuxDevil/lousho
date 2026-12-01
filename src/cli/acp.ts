@@ -1,9 +1,12 @@
 /**
- * `lousho acp <path> [--model provider/model]` - serve an agent over the
+ * `lousho acp <path> [--model provider/model] [--verify <profile.json>]` - serve an agent over the
  * Agent Client Protocol on stdio, for editors such as Zed. The path
  * is what `lousho chat` takes. stdout carries only protocol messages, so
  * everything else (errors, the agent's own console output) goes to stderr.
  */
+import { readFile } from 'node:fs/promises';
+import { gitWorkspaceFingerprint } from '../execution/gitWorkspaceFingerprint';
+import type { WorkspaceVerificationProfile } from '../execution/verifyWorkspace';
 import * as readline from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { serveAcp } from '../acp/serveAcp';
@@ -12,7 +15,7 @@ import { withConsoleOnStderr } from '../utils/consoleOnStderr';
 import { exitCodeFor, parseCommand, stringValue, usageError, type CommandSpec } from './args';
 import { buildAgent } from './chat';
 
-const USAGE = 'Usage: lousho acp <spec.yaml|spec.json|agent-dir|agent.ts> [--model provider/model]';
+const USAGE = 'Usage: lousho acp <spec.yaml|spec.json|agent-dir|agent.ts> [--model provider/model] [--verify <profile.json>]';
 
 const HELP = `${USAGE}
 
@@ -22,16 +25,17 @@ The path is a spec file (.yaml/.yml/.json), an agent directory, or a .ts/.js mod
 
 Options:
   --model provider/model   use another model
+  --verify profile.json    run check commands from this trusted profile after each completed turn
   -h, --help               show this help`;
 
-const SPEC: CommandSpec = { command: 'acp', usage: USAGE, positionals: 1, options: { model: { type: 'string' } } };
+const SPEC: CommandSpec = { command: 'acp', usage: USAGE, positionals: 1, options: { model: { type: 'string' }, verify: { type: 'string' } } };
 
 /** Parses the arguments after `acp`; throws `LOUSHO_CONFIG_INVALID` for a missing path, an unknown flag or a flag without its value. */
-export function parseAcpArgs(args: string[]): { path: string; model?: string; help?: boolean } {
+export function parseAcpArgs(args: string[]): { path: string; model?: string; verify?: string; help?: boolean } {
   const { values, positionals, help } = parseCommand(SPEC, args);
   if (help) return { path: '', help };
   if (positionals.length !== 1) throw usageError(SPEC, 'a path is required (a spec file, an agent directory or a .ts/.js agent module).');
-  return { path: positionals[0], model: stringValue(values.model) };
+  return { path: positionals[0], model: stringValue(values.model), ...(values.verify !== undefined && { verify: stringValue(values.verify) }) };
 }
 
 export interface AcpIo {
@@ -50,10 +54,13 @@ export async function runAcp(args: string[], io: AcpIo = { stdin: process.stdin,
       io.stdout.write(`${HELP}\n`);
       return 0;
     }
+    const cwd = process.cwd();
+    const profile = parsed.verify === undefined ? undefined : JSON.parse(await readFile(parsed.verify, 'utf8')) as WorkspaceVerificationProfile;
+    const verification = profile === undefined ? undefined : { cwd, profile, fingerprint: (signal?: AbortSignal) => gitWorkspaceFingerprint(cwd, signal) };
     const agent = await buildAgent(parsed.path, io, parsed.model, 'acp');
     const input = readline.createInterface({ input: io.stdin, crlfDelay: Infinity });
     try {
-      await withConsoleOnStderr(() => serveAcp(agent, { input, write: (line) => void io.stdout.write(`${line}\n`) }));
+      await withConsoleOnStderr(() => serveAcp(agent, { input, verification, write: (line) => void io.stdout.write(`${line}\n`) }));
     } finally {
       input.close();
       await agent.close().catch(() => undefined);

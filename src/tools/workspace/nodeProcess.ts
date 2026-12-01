@@ -80,7 +80,7 @@ class ShellRun {
 
   constructor(
     private readonly child: ChildProcess,
-    private readonly opts: RunShellOptions,
+    private readonly opts: Omit<RunShellOptions, 'shell'>,
     private readonly resolve: (result: ShellExecResult) => void,
     private readonly reject: (error: Error) => void
   ) {
@@ -143,12 +143,30 @@ class ShellRun {
  * shell cannot be started.
  */
 export function runShellCommand(command: string, opts: RunShellOptions): Promise<ShellExecResult> {
+  return runProcess(command, [], opts, opts.shell);
+}
+
+/** Runs a trusted executable and arguments literally, with the same output and cancellation handling. */
+export function runFileCommand(
+  command: string,
+  args: readonly string[],
+  opts: Omit<RunShellOptions, 'shell'>
+): Promise<ShellExecResult> {
+  return runProcess(command, args, opts, false);
+}
+
+function runProcess(
+  command: string,
+  args: readonly string[],
+  opts: Omit<RunShellOptions, 'shell'>,
+  shell: string | boolean
+): Promise<ShellExecResult> {
   if (opts.signal?.aborted) {
     return Promise.resolve({ stdout: '', stderr: '', exitCode: null, timedOut: false, aborted: true });
   }
   return new Promise((resolve, reject) => {
-    const child = spawn(command, {
-      shell: opts.shell,
+    const child = spawn(command, args, {
+      shell,
       cwd: opts.cwd,
       env: opts.env,
       detached: !IS_WINDOWS,

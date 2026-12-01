@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add opt-in ACP workspace verification with approved command profiles, bounded repairs, and check evidence tied to a Git workspace fingerprint.
+- Expose structured ACP metadata for agent questions and connector sign-in.
+
 ## [1.0.0-alpha.137] - 2026-12-01
 
 ## [1.0.0-alpha.136] - 2026-11-30
