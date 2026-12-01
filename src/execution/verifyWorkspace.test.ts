@@ -94,5 +94,5 @@ test('an unavailable check never reports verified', async () => {
     },
     fingerprint: async () => 'snapshot',
   });
-  expect(result).toMatchObject({ status: 'failed', attempts: [{ checks: [{ status: 'unavailable' }] }] });
+  expect(result).toMatchObject({ status: 'blocked', attempts: [{ checks: [{ status: 'unavailable' }] }] });
 });

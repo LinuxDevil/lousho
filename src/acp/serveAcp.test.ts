@@ -126,3 +126,103 @@ test('ACP identifies a pending question and accepts an answer in the same sessio
     await agent.close();
   }
 });
+
+test('ACP settles every approval in a tool batch before verifying the turn', async () => {
+  const input = new PassThrough();
+  const lines = createInterface({ input });
+  const edits: string[] = [];
+  const prompted: string[] = [];
+  const provider = mockModel([
+    { toolCalls: [
+      { id: 'first', name: 'edit_fixture', args: { path: 'first.ts' } },
+      { id: 'second', name: 'edit_fixture', args: { path: 'second.ts' } },
+    ] },
+    'Finished.',
+  ]);
+  const agent = createAgent({
+    provider,
+    tools: [defineTool({
+      name: 'edit_fixture',
+      description: 'Record an edit for the regression test',
+      input: z.object({ path: z.string() }),
+      needsApproval: true,
+      execute: async ({ path }) => {
+        edits.push(path);
+        return 'Edited';
+      },
+    })],
+  });
+  const send = (message: object) => input.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+  let verification: unknown;
+  let result: unknown;
+  try {
+    const serving = serveAcp(agent, {
+      input: lines,
+      verification: {
+        cwd: process.cwd(),
+        profile: { version: 1, checks: [{ id: 'build', executable: process.execPath, args: ['-e', ''] }] },
+        fingerprint: async () => edits.join(','),
+      },
+      write(line) {
+        const message = JSON.parse(line);
+        if (message.id === 1) send({
+          id: 2, method: 'session/prompt',
+          params: { sessionId: message.result.sessionId, prompt: [{ type: 'text', text: 'Make two edits' }] },
+        });
+        if (message.method === 'session/request_permission') {
+          prompted.push(message.params.toolCall.toolCallId);
+          send({ id: message.id, result: { outcome: { outcome: 'selected', optionId: 'allow' } } });
+        }
+        if (message.method === '_lousho.com/verification' && message.params.type === 'finished') verification = message.params.report;
+        if (message.id === 2) {
+          result = message.result;
+          input.end();
+        }
+      },
+    });
+    send({ id: 1, method: 'session/new' });
+    await serving;
+    expect(prompted).toEqual(['first', 'second']);
+    expect(edits).toEqual(['first.ts', 'second.ts']);
+    expect(verification).toMatchObject({ status: 'verified' });
+    expect(result).toEqual({ stopReason: 'end_turn' });
+  } finally {
+    lines.close();
+    await agent.close();
+  }
+});
+
+test('ACP sends a blocked outcome before calling the model when verification is unavailable', async () => {
+  const input = new PassThrough();
+  const lines = createInterface({ input });
+  const provider = mockModel(['Must not be called.']);
+  const agent = createAgent({ provider });
+  const send = (message: object) => input.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+  let outcome: unknown;
+  try {
+    const serving = serveAcp(agent, {
+      input: lines,
+      verification: {
+        cwd: process.cwd(),
+        profile: { version: 1, checks: [] },
+        ensureReady: async () => { throw new Error('Missing build command'); },
+        fingerprint: async () => 'unused',
+      },
+      write(line) {
+        const msg = JSON.parse(line);
+        if (msg.id === 1) send({ id: 2, method: 'session/prompt', params: {
+          sessionId: msg.result.sessionId, prompt: [{ type: 'text', text: 'Edit' }],
+        } });
+        if (msg.method === '_lousho.com/task_outcome') outcome = msg.params;
+        if (msg.id === 2) input.end();
+      },
+    });
+    send({ id: 1, method: 'session/new' });
+    await serving;
+    expect(outcome).toMatchObject({ runId: expect.any(String), status: 'blocked', reason: 'Missing build command' });
+    expect(provider.calls).toHaveLength(0);
+  } finally {
+    lines.close();
+    await agent.close();
+  }
+});
