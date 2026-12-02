@@ -102,6 +102,7 @@ export async function pauseAgain(ctx: ResumeContext, suspension: SubagentSuspens
   const record = suspensionRecord(snapshot, { messages, steps: snapshot.steps, usage, fingerprint: snapshot.agentFingerprint }, suspension);
   if (snapshot.remainingToolCalls?.length) record.snapshot.remainingToolCalls = snapshot.remainingToolCalls;
   if (snapshot.contextSessionId !== undefined) record.snapshot.contextSessionId = snapshot.contextSessionId;
+  if (snapshot.policyVersion !== undefined) record.snapshot.policyVersion = snapshot.policyVersion;
   // One record per call of the sub-agent's paused step.
   const records = approvalRecords(record);
   for (const entry of records) await ctx.approvalStore.save(entry.pending, entry.snapshot);

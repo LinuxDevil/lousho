@@ -77,6 +77,14 @@ interface AgentStore {
 }
 
 // @public
+interface ApprovalBinding {
+    policyVersion: string;
+    resource: string;
+    sessionId?: string;
+    toolName: string;
+}
+
+// @public
 interface ApprovalGroupMember {
     decision?: GroupDecision;
     pending: PendingApproval;
@@ -297,8 +305,10 @@ interface ExecutionSnapshot {
     heldSubagent?: SubagentSuspension;
     metadata?: Record<string, unknown>;
     pendingToolCall: PendingApproval;
+    policyVersion?: string;
     principal?: Principal;
     remainingToolCalls?: ToolCall[];
+    remote?: boolean;
     sessionId?: string;
     // (undocumented)
     steps: number;
@@ -732,6 +742,7 @@ interface PendingApproval {
     agentId?: string;
     // (undocumented)
     args: Record<string, unknown>;
+    binding?: ApprovalBinding;
     // (undocumented)
     createdAt: string;
     expiresAt?: string;

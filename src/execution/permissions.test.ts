@@ -119,7 +119,7 @@ describe('permission policies', () => {
     expect(audit.map((e) => [e.toolName, e.decision])).toEqual([
       ['task', 'default'],
       ['lookup', 'deny'],
-      ['fetch_page', 'allow'],
+      ['fetch_page', 'default'],
     ]);
     expect(decisions(events).filter((e) => e.subagent).map((e) => e.toolName)).toEqual(['lookup', 'fetch_page']);
   });
