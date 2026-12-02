@@ -39,7 +39,6 @@ function inventedUpdateFields(update: Json): string | undefined {
   return extra.length ? `session update '${String(update.sessionUpdate)}' invents ${extra.join(', ')}` : undefined;
 }
 
-/** Why `frame`, a message the agent sent, breaks the pinned ACP v1 schema; `methods` maps the client's request ids to their methods. */
 export function acpFrameProblem(frame: Json, methods: ReadonlyMap<unknown, string>): string | undefined {
   if (frame.jsonrpc !== '2.0') return 'jsonrpc must be "2.0"';
   const { id, method, params, result, error } = frame;
@@ -70,7 +69,6 @@ function parse(line: string): Json | undefined {
   }
 }
 
-/** Wraps serveAcp options so every frame the agent writes is checked against the pinned schema. */
 export function schemaChecked<T extends Pick<ServeAcpOptions, 'input' | 'write'>>(options: T): T {
   const methods = new Map<unknown, string>();
   const input = options.input;
@@ -91,12 +89,10 @@ export function schemaChecked<T extends Pick<ServeAcpOptions, 'input' | 'write'>
   };
 }
 
-/** The schema problems found since the last call, cleared. */
 export function takeSchemaProblems(): string[] {
   return problems.splice(0);
 }
 
-/** A frame the agent sent, parsed. */
 export interface AcpFrame {
   id?: number | string;
   method?: string;
@@ -105,7 +101,6 @@ export interface AcpFrame {
   error?: { code: number; message: string; data?: Json };
 }
 
-/** Serves `source` over an in-memory schema-checked connection, as a client would see it. */
 export function connectAcp(source: Parameters<typeof serveAcp>[0], options: Partial<ServeAcpOptions> = {}) {
   const input = new PassThrough();
   const lines = createInterface({ input });
@@ -143,6 +138,5 @@ export function connectAcp(source: Parameters<typeof serveAcp>[0], options: Part
   };
 }
 
-/** The `session/update` payloads `sessionId` received, in order. */
 export const sessionUpdates = (frames: readonly AcpFrame[], sessionId: string): Json[] =>
   frames.filter((frame) => frame.method === 'session/update' && frame.params?.sessionId === sessionId).map((frame) => frame.params!.update!);

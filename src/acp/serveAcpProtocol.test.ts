@@ -212,7 +212,10 @@ test('ACP-04 a rejected permission ends its tool call once, failed with the reje
     expect(lifecycle.map((u) => u.status)).toEqual(['in_progress', 'failed']);
     expect(lifecycle[1]).toMatchObject({ content: [{ type: 'content', content: { type: 'text', text: 'Rejected by the user.' } }] });
     const request = client.received.find((frame) => frame.method === 'session/request_permission');
-    expect(request?.params?.toolCall).toMatchObject({ toolCallId: 'note-1', kind: 'other', status: 'pending' });
+    expect(request?.params?.toolCall).toMatchObject({ toolCallId: 'note-1', kind: 'other', status: 'in_progress' });
+    const askedAt = client.received.indexOf(request!);
+    const before = client.received.slice(0, askedAt).filter((frame) => frame.params?.update?.toolCallId === 'note-1').at(-1);
+    expect(before?.params?.update?.status).toBe('in_progress');
     expect(ran).toEqual([]);
   } finally {
     await client.end();
@@ -242,6 +245,59 @@ test('ACP-05 SEC-02 a cancelled permission keeps its cancel reason, the prompt a
     expect((await client.call('session/prompt', prompt(sessionId, textBlock('again')))).result).toEqual({ stopReason: 'end_turn' });
     expect(ran).toEqual([]);
     expect(await agent.approvals.list()).toEqual([]);
+  } finally {
+    await client.end();
+    await agent.close();
+  }
+});
+
+test('ACP-05 cancelling a running tool call ends it once, failed with the cancel reason, before the cancelled prompt answer', async () => {
+  let started = 0;
+  const slow = defineTool({
+    name: 'slow_lookup',
+    description: 'Looks something up slowly',
+    input: z.object({}),
+    execute: () => {
+      started++;
+      return new Promise<string>(() => undefined);
+    },
+  });
+  const agent = createAgent({ provider: mockModel([{ toolCalls: [{ id: 'slow-1', name: 'slow_lookup', args: {} }] }, 'ok']), tools: [slow] });
+  const client = connectAcp(agent);
+  try {
+    const sessionId = String((await client.call('session/new')).result?.sessionId);
+    const turn = client.call('session/prompt', prompt(sessionId, textBlock('look')));
+    await vi.waitFor(() => expect(started).toBe(1));
+    client.send({ method: 'session/cancel', params: { sessionId } });
+    const cancelled = await turn;
+    expect(cancelled.result).toEqual({ stopReason: 'cancelled' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const lifecycle = toolUpdates(client.received, sessionId, 'slow-1');
+    expect(lifecycle.map((u) => [u.sessionUpdate, u.status])).toEqual([['tool_call', 'in_progress'], ['tool_call_update', 'failed']]);
+    expect(lifecycle[1]).toMatchObject({ content: [{ type: 'content', content: { type: 'text', text: 'Cancelled.' } }] });
+    const failedAt = client.received.findIndex((frame) => frame.params?.update === lifecycle[1]);
+    expect(failedAt).toBeGreaterThanOrEqual(0);
+    expect(failedAt).toBeLessThan(client.received.indexOf(cancelled));
+  } finally {
+    await client.end();
+    await agent.close();
+  }
+});
+
+test('ACP-07 a prompt of exactly 1,000,000 characters is accepted and one more is -32602', async () => {
+  const provider = mockModel(['accepted', 'unused']);
+  const agent = createAgent({ provider });
+  const client = connectAcp(agent);
+  try {
+    const sessionId = String((await client.call('session/new')).result?.sessionId);
+    const over = await client.call('session/prompt', prompt(sessionId, textBlock('x'.repeat(1_000_001))));
+    expect(over.error).toMatchObject({ code: -32602, message: expect.stringContaining('1000001 characters') });
+    expect(provider.calls).toHaveLength(0);
+    const split = await client.call('session/prompt', prompt(sessionId, textBlock('x'.repeat(500_000)), textBlock('y'.repeat(499_999))));
+    expect(split.error).toMatchObject({ code: -32602 });
+    const atCap = await client.call('session/prompt', prompt(sessionId, textBlock('x'.repeat(1_000_000))));
+    expect(atCap.result).toEqual({ stopReason: 'end_turn' });
+    expect(provider.calls).toHaveLength(1);
   } finally {
     await client.end();
     await agent.close();

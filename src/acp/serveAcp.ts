@@ -266,9 +266,8 @@ class AcpConnection {
     return session.agent.approvals;
   }
 
-  private async permit(sessionId: string, session: AcpSession, paused: Paused, title: string, signal: AbortSignal): Promise<Choice> {
-    const askedIn = session.turn?.id;
-    const toolCall = { toolCallId: paused.toolCallId, title, kind: toolKind(paused.toolName), status: 'pending' as const, rawInput: paused.args };
+  private async permit(sessionId: string, paused: Paused, title: string, signal: AbortSignal): Promise<Choice> {
+    const toolCall = { toolCallId: paused.toolCallId, title, kind: toolKind(paused.toolName), status: 'in_progress' as const, rawInput: paused.args };
     const reply = await this.request(CLIENT_METHODS.session_request_permission, {
       sessionId,
       toolCall,
@@ -276,8 +275,7 @@ class AcpConnection {
       ...(paused.kind === 'sign-in' && { _meta: { 'lousho.com/interaction': 'sign-in' } }),
     }, signal);
     const outcome = reply.result?.outcome as Json | undefined;
-    const live = !signal.aborted && askedIn !== undefined && session.turn?.id === askedIn;
-    const choice: Choice = !live || outcome?.outcome === 'cancelled' ? 'cancelled' : outcome?.outcome === 'selected' && outcome.optionId === 'allow' ? 'allow' : 'reject';
+    const choice: Choice = signal.aborted || outcome?.outcome === 'cancelled' ? 'cancelled' : outcome?.outcome === 'selected' && outcome.optionId === 'allow' ? 'allow' : 'reject';
     if (choice !== 'allow') {
       this.update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: paused.toolCallId, status: 'failed', content: toolOutput(CHOICE_REASONS[choice]) });
     }
@@ -313,7 +311,7 @@ class AcpConnection {
     const name = paused.signIn?.displayName ?? paused.signIn?.provider ?? 'the provider';
     this.update(sessionId, { sessionUpdate: 'agent_message_chunk', content: textContent(`Sign in to ${name} to continue: ${paused.signIn?.url ?? ''}`) });
     for (;;) {
-      if ((await this.permit(sessionId, session, paused, `Sign in to ${name}`, signal)) !== 'allow') {
+      if ((await this.permit(sessionId, paused, `Sign in to ${name}`, signal)) !== 'allow') {
         return this.relay(sessionId, session, this.decide(sessionId, session, paused, false, signal), runTurn);
       }
       const gate = await awaitSignInGate(this.decide(sessionId, session, paused, true, signal));
@@ -349,7 +347,7 @@ class AcpConnection {
         outcome = await this.signIn(sessionId, session, paused, signal, runTurn);
         continue;
       }
-      const choice = await this.permit(sessionId, session, paused, paused.toolName, signal);
+      const choice = await this.permit(sessionId, paused, paused.toolName, signal);
       // A partial decision can leave the other calls paused without re-emitting their events.
       outcome = await this.relay(sessionId, session, this.decide(sessionId, session, paused, choice === 'allow', signal), runTurn);
     }
