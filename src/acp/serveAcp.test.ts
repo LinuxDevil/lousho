@@ -4,12 +4,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
-import { expect, test } from 'vitest';
+import { afterEach, expect, test } from 'vitest';
 import { z } from 'zod';
 import { defineTool } from '../tools';
 import { createAgent } from '../createAgent';
 import { mockModel } from '../testing';
 import { serveAcp } from './serveAcp';
+import { schemaChecked, takeSchemaProblems } from './__fixtures__/acpFrames';
+
+afterEach(() => {
+  expect(takeSchemaProblems()).toEqual([]);
+});
 
 test('ACP returns the build evidence and retries verification in the same session', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'lousho-acp-verify-'));
@@ -38,7 +43,7 @@ test('ACP returns the build evidence and retries verification in the same sessio
   let promptResult: unknown;
   try {
     await writeFile(page, 'broken');
-    const serving = serveAcp(agent, {
+    const serving = serveAcp(agent, schemaChecked({
       input: lines,
       verification: {
         cwd,
@@ -52,7 +57,7 @@ test('ACP returns the build evidence and retries verification in the same sessio
         },
         fingerprint: () => readFile(page, 'utf8'),
       },
-      write(line) {
+      write(line: string) {
         const message = JSON.parse(line);
         if (message.id === 1) {
           input.write(JSON.stringify({
@@ -69,7 +74,7 @@ test('ACP returns the build evidence and retries verification in the same sessio
           input.end();
         }
       },
-    });
+    }));
     input.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'session/new' }) + '\n');
     await serving;
     expect(statuses).toEqual(['failed', 'passed']);
@@ -98,9 +103,9 @@ test('ACP identifies a pending question and accepts an answer in the same sessio
   let question: unknown;
   let result: unknown;
   try {
-    const serving = serveAcp(agent, {
+    const serving = serveAcp(agent, schemaChecked({
       input: lines,
-      write(line) {
+      write(line: string) {
         const message = JSON.parse(line);
         if (message.id === 1) {
           sessionId = message.result.sessionId;
@@ -115,7 +120,7 @@ test('ACP identifies a pending question and accepts an answer in the same sessio
           input.end();
         }
       },
-    });
+    }));
     send(1, 'session/new');
     await serving;
     expect(question).toMatchObject({ id: expect.any(String), text: 'Which city?', choices: ['Lisbon', 'Porto'] });
@@ -156,14 +161,14 @@ test('ACP settles every approval in a tool batch before verifying the turn', asy
   let verification: unknown;
   let result: unknown;
   try {
-    const serving = serveAcp(agent, {
+    const serving = serveAcp(agent, schemaChecked({
       input: lines,
       verification: {
         cwd: process.cwd(),
         profile: { version: 1, checks: [{ id: 'build', executable: process.execPath, args: ['-e', ''] }] },
         fingerprint: async () => edits.join(','),
       },
-      write(line) {
+      write(line: string) {
         const message = JSON.parse(line);
         if (message.id === 1) send({
           id: 2, method: 'session/prompt',
@@ -179,7 +184,7 @@ test('ACP settles every approval in a tool batch before verifying the turn', asy
           input.end();
         }
       },
-    });
+    }));
     send({ id: 1, method: 'session/new' });
     await serving;
     expect(prompted).toEqual(['first', 'second']);
@@ -200,7 +205,7 @@ test('ACP sends a blocked outcome before calling the model when verification is 
   const send = (message: object) => input.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
   let outcome: unknown;
   try {
-    const serving = serveAcp(agent, {
+    const serving = serveAcp(agent, schemaChecked({
       input: lines,
       verification: {
         cwd: process.cwd(),
@@ -208,7 +213,7 @@ test('ACP sends a blocked outcome before calling the model when verification is 
         ensureReady: async () => { throw new Error('Missing build command'); },
         fingerprint: async () => 'unused',
       },
-      write(line) {
+      write(line: string) {
         const msg = JSON.parse(line);
         if (msg.id === 1) send({ id: 2, method: 'session/prompt', params: {
           sessionId: msg.result.sessionId, prompt: [{ type: 'text', text: 'Edit' }],
@@ -216,7 +221,7 @@ test('ACP sends a blocked outcome before calling the model when verification is 
         if (msg.method === '_lousho.com/task_outcome') outcome = msg.params;
         if (msg.id === 2) input.end();
       },
-    });
+    }));
     send({ id: 1, method: 'session/new' });
     await serving;
     expect(outcome).toMatchObject({ runId: expect.any(String), status: 'blocked', reason: 'Missing build command' });

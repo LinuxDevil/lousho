@@ -77,11 +77,14 @@ export interface ApprovalBinding {
   resource: string;
   /** The permission rules' fingerprint at the pause. */
   policyVersion: string;
+  /** The turn the pause was raised in, from the run's `metadata['lousho.com/turnId']`. */
+  turnId?: string;
 }
 
 export function staleApprovalField(pending: Pick<PendingApproval, 'binding'>, expected: Partial<ApprovalBinding> | undefined): keyof ApprovalBinding | undefined {
   if (!expected || !pending.binding) return undefined;
   const fields: (keyof ApprovalBinding)[] = ['sessionId', 'toolName', 'resource', 'policyVersion'];
+  if (pending.binding.turnId !== undefined) fields.push('turnId');
   return fields.find((field) => expected[field] !== undefined && expected[field] !== pending.binding?.[field]);
 }
 

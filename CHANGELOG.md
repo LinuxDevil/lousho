@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `piAgent` applies the lead's rules to its own tool calls and checks `deny` rules before calls allowed once.
 - Pauses record an `ApprovalBinding` (session, tool, canonical resource, policy version), exported from `lousho`. A decision that names a different binding is refused with `LOUSHO_APPROVAL_STALE` and the approval stays pending. Remembered session grants are tied to the permission policy version.
 - Secrets are scrubbed from tool errors (message and name), `tool.error` and error events, remote sub-agent text and the warning logged when an `onEvent` listener throws. The scrubber also redacts URL passwords (`scheme://user:pass@`), AWS secret access key values and `Basic` credentials.
+- ACP: `initialize` requires an integer `protocolVersion` (an invalid one is `-32602`), answers with the pinned protocol version 1 and `agentInfo` (`lousho` and its version), and advertises `embeddedContext`. A request named after an object built-in such as `constructor` now gets `-32601`. Method names and payload types come from `@agentclientprotocol/sdk` 2.7.0.
+- ACP: prompts accept `text`, `resource_link` and embedded `resource` blocks in order, with their URI and MIME type. Links are never fetched and embedded text stays in the user message. `image` and `audio` blocks, which are not advertised, are refused with `-32602` instead of being dropped.
+- ACP: tool calls carry their kind (`read`, `edit`, `execute`, `fetch`, else `other`), each one ends with exactly one `completed` or `failed` update, and a rejected or cancelled call keeps its reason. `todo_write` lists become `plan` updates. A `usage_update` is sent only when the model reports usage and its context window is known.
+- ACP: approvals are bound to the ACP turn. `ApprovalBinding` gains `turnId` (from the run's `metadata['lousho.com/turnId']`), every ACP decision sends its binding, and a permission reply that arrives after its turn was cancelled or ended is refused.
 
 ## [1.0.0-alpha.139] - 2026-12-01
 

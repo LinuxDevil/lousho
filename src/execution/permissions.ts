@@ -355,12 +355,19 @@ export function permissionPolicyVersion(rules: readonly PermissionRule[] | undef
 }
 
 export function approvalBinding(
-  runtime: Pick<ExecuteOptions, 'permissions' | 'sessionId' | 'contextSessionId'>,
+  runtime: Pick<ExecuteOptions, 'permissions' | 'sessionId' | 'contextSessionId' | 'metadata'>,
   toolName: string,
   args: Record<string, unknown>
 ): ApprovalBinding {
   const sessionId = runtime.contextSessionId ?? runtime.sessionId;
-  return { ...(sessionId !== undefined && { sessionId }), toolName, resource: approvalResource(toolName, args), policyVersion: permissionPolicyVersion(runtime.permissions) };
+  const turnId = runtime.metadata?.['lousho.com/turnId'];
+  return {
+    ...(sessionId !== undefined && { sessionId }),
+    toolName,
+    resource: approvalResource(toolName, args),
+    policyVersion: permissionPolicyVersion(runtime.permissions),
+    ...(typeof turnId === 'string' && { turnId }),
+  };
 }
 
 export const LEAD_PERMISSIONS = Symbol('lousho.leadPermissions');

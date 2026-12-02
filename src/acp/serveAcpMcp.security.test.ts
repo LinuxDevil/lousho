@@ -9,6 +9,7 @@ import { createAgent } from '../createAgent';
 import { mockModel } from '../testing';
 import type { AgentSessionContext } from './sessionContext';
 import { serveAcp } from './serveAcp';
+import { schemaChecked, takeSchemaProblems } from './__fixtures__/acpFrames';
 
 interface Message {
   id?: number | string;
@@ -27,14 +28,14 @@ function connect(source: Parameters<typeof serveAcp>[0]) {
   const replies = new Map<number | string, (message: Message) => void>();
   const raw: string[] = [];
   let next = 1;
-  const serving = serveAcp(source, {
+  const serving = serveAcp(source, schemaChecked({
     input: lines,
-    write(line) {
+    write(line: string) {
       raw.push(line);
       const message = JSON.parse(line) as Message;
       if (message.id !== undefined && !message.method) replies.get(message.id)?.(message);
     },
-  });
+  }));
   return {
     raw,
     serving,
@@ -60,6 +61,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
   await rm(scratch, { recursive: true, force: true });
+  expect(takeSchemaProblems()).toEqual([]);
 });
 
 const exists = (path: string) => stat(path).then(() => true, () => false);
