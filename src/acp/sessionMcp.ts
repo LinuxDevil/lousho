@@ -3,11 +3,14 @@ import { access, realpath, stat } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { noopLogger, type Logger } from '../execution/logger';
 import { scrubSecrets } from '../execution/scrubSecrets';
 import { commandEnv } from '../security/commandEnv';
+import { resolvePublicAddresses, SsrfBlockedError } from '../security/privateAddress';
 import type { McpServerSpec } from '../spec/schema';
 import { connectMcp } from '../tools/mcp/connect';
+import { withTransportFetch } from '../tools/mcp/transportFetch';
 import type { NamedToolDescriptor } from '../types';
 import { RpcError, type Json } from './rpcError';
 import type { AgentSessionContext, OwnedResources, SessionMcpPolicy } from './sessionContext';
@@ -26,6 +29,7 @@ const MAX_SERVERS = 16;
 const MAX_NAME = 48;
 const NAME = new RegExp(`^[A-Za-z0-9_-]{1,${MAX_NAME}}$`);
 const CONNECT_TIMEOUT_MS = 30_000;
+const TEMP_ROOTS = ['/tmp', '/private/tmp'];
 const LOADER_ENV = /^(?:LD_|DYLD_)|^(?:NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONSTARTUP|PERL5OPT|PERL5LIB|RUBYOPT|BASH_ENV|ENV)$/i;
 const STDIO_OPT_IN = 'stdio MCP servers listed by the client run without a sandbox, with this agent\'s authority, so they are off; '
   + 'the host can opt in with serveAcp({ factory, mcp: { stdio: true } }) or `lousho acp --coding --mcp-stdio`';
@@ -134,20 +138,27 @@ async function canonical(path: string): Promise<string> {
 
 async function untrustedLocation(path: string, roots: readonly string[]): Promise<string | undefined> {
   const real = await canonical(path);
-  for (const root of [...roots, tmpdir()]) {
+  for (const root of [...roots, tmpdir(), ...(process.platform === 'win32' ? [] : TEMP_ROOTS)]) {
     const base = await canonical(root);
     if ([path, real].some((candidate) => inside(candidate, base) || inside(candidate, resolve(root)))) return `'${path}' is inside '${root}'`;
   }
   if (process.platform === 'win32') return undefined;
-  for (const candidate of [real, dirname(real), path, dirname(path)]) {
-    const info = await stat(candidate).catch(() => undefined);
-    if (info && (info.mode & 0o002) !== 0) return `'${candidate}' is world-writable`;
+  const uid = process.getuid?.();
+  for (const start of [real, path]) {
+    for (let candidate = start; ; candidate = dirname(candidate)) {
+      const info = await stat(candidate).catch(() => undefined);
+      if (info && (info.mode & 0o002) !== 0) return `'${candidate}' is world-writable`;
+      if (info && info.uid !== 0 && info.uid !== uid) return `'${candidate}' belongs to another user`;
+      if (dirname(candidate) === candidate) break;
+    }
   }
   return undefined;
 }
 
+const normalHost = (hostname: string) => hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.+$/, '');
+
 function isLocalHost(hostname: string): boolean {
-  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const host = normalHost(hostname);
   if (host === 'localhost' || host.endsWith('.localhost')) return true;
   const version = isIP(host);
   if (version === 4) {
@@ -175,7 +186,25 @@ async function authorizeStdio(server: Extract<AcpMcpServer, { kind: 'stdio' }>, 
   return { command: executable, args: server.args, env, cwd: workspace.cwd, stderr: 'capture', connectTimeoutMs: CONNECT_TIMEOUT_MS };
 }
 
-function authorizeHttp(server: Extract<AcpMcpServer, { kind: 'http' }>, policy: SessionMcpPolicy): McpServerSpec {
+const noRedirects: FetchLike = async (input, init) => {
+  const response = await fetch(input, { ...init, redirect: 'manual' });
+  if (response.status >= 300 && response.status < 400) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(`the server answered with a redirect (HTTP ${response.status}), which is not followed`);
+  }
+  return response;
+};
+
+async function resolvesPrivate(host: string): Promise<boolean> {
+  try {
+    await resolvePublicAddresses(host);
+    return false;
+  } catch (error) {
+    return error instanceof SsrfBlockedError;
+  }
+}
+
+async function authorizeHttp(server: Extract<AcpMcpServer, { kind: 'http' }>, policy: SessionMcpPolicy): Promise<McpServerSpec> {
   let url: URL;
   try {
     url = new URL(server.url);
@@ -186,15 +215,19 @@ function authorizeHttp(server: Extract<AcpMcpServer, { kind: 'http' }>, policy: 
   if (policy.localNetwork !== true && isLocalHost(url.hostname)) {
     throw denied(server.name, 'it points at a loopback or link-local address; the host can allow it with mcp.localNetwork');
   }
-  return { url: url.href, headers: server.headers, connectTimeoutMs: CONNECT_TIMEOUT_MS };
+  if (url.username || url.password) throw invalid(`MCP server '${server.name}': url must not contain a username or password.`);
+  if (policy.localNetwork !== true && (await resolvesPrivate(normalHost(url.hostname)))) {
+    throw denied(server.name, 'it is or resolves to a loopback, link-local or private address; the host can allow it with mcp.localNetwork');
+  }
+  return withTransportFetch({ url: url.href, headers: server.headers, connectTimeoutMs: CONNECT_TIMEOUT_MS }, noRedirects);
 }
 
 function secretsOf(server: AcpMcpServer): string[] {
   if (server.kind === 'stdio') return Object.values(server.env);
-  const values = Object.values(server.headers);
+  const values = Object.values(server.headers).flatMap((value) => [value, ...value.split(/\s+/).filter((part) => part.length >= 8)]);
   try {
     const url = new URL(server.url);
-    values.push(decodeURIComponent(url.password), url.password, ...url.searchParams.values());
+    values.push(decodeURIComponent(url.username), url.username, decodeURIComponent(url.password), url.password, ...url.searchParams.values());
   } catch {
     return values;
   }
@@ -204,7 +237,7 @@ function secretsOf(server: AcpMcpServer): string[] {
 export async function authorizeSessionMcp(servers: AcpMcpServer[], policy: SessionMcpPolicy, workspace: AgentSessionContext['workspace']): Promise<AuthorizedMcp> {
   const specs: Record<string, McpServerSpec> = {};
   for (const server of servers) {
-    specs[`${PREFIX}${server.name}`] = server.kind === 'stdio' ? await authorizeStdio(server, policy, workspace) : authorizeHttp(server, policy);
+    specs[`${PREFIX}${server.name}`] = server.kind === 'stdio' ? await authorizeStdio(server, policy, workspace) : await authorizeHttp(server, policy);
   }
   return { specs, secrets: servers.flatMap(secretsOf) };
 }
@@ -232,12 +265,27 @@ export class SessionMcpManager {
   async connect({ specs, secrets }: AuthorizedMcp): Promise<Record<string, NamedToolDescriptor>> {
     this.signal.throwIfAborted();
     const redact = redactor(secrets);
-    const logger: Logger = { ...noopLogger, warn: (message) => console.warn(`[lousho] ${redact(message)}`) };
+    let starting = true;
+    let clash: string | undefined;
+    const logger: Logger = {
+      ...noopLogger,
+      warn: (message, meta) => {
+        if (starting && message.startsWith('connectMcp:') && typeof meta?.tool === 'string') clash ??= meta.tool;
+        console.warn(`[lousho] ${redact(message)}`);
+      },
+    };
     const pending = connectMcp(specs, { lazy: false, onError: 'throw', logger, signal: this.signal });
     this.resources.add(async () => (await pending.catch(() => undefined))?.close());
     try {
-      return (await untilAborted(pending, this.signal)).tools;
+      const connections = await untilAborted(pending, this.signal);
+      starting = false;
+      if (clash !== undefined) {
+        await connections.close();
+        throw invalid(redact(`The session's MCP servers both offer a tool named '${clash}'; rename one of the servers.`));
+      }
+      return connections.tools;
     } catch (error) {
+      if (error instanceof RpcError) throw error;
       if (this.signal.aborted) throw error;
       const message = error instanceof Error ? error.message : String(error);
       const code = (error as { code?: unknown }).code;

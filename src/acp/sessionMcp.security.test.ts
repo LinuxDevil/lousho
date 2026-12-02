@@ -414,7 +414,7 @@ describe('tool namespace isolation', () => {
     }
   });
 
-  test.fails('[gap] a client server cannot take the acp_ id of an agent-configured server named acp_<x>', () => {
+  test('[gap] a client server cannot take the acp_ id of an agent-configured server named acp_<x>', () => {
     expect(() => parseSessionMcpServers([{ name: 'x', command: process.execPath, args: [], env: [] }], { stdio: true, reservedNames: ['acp_x'] })).toThrow();
   });
 

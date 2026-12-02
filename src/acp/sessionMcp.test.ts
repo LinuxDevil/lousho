@@ -1,9 +1,10 @@
+import dns from 'node:dns';
 import { chmod, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { NamedToolDescriptor } from '../types';
 import { RpcError } from './rpcError';
 import { OwnedResources, type SessionMcpPolicy } from './sessionContext';
@@ -152,6 +153,62 @@ describe('MCP-02 trust gate', () => {
       const local = await authorizeSessionMcp(http(`http://127.0.0.1:${port}/mcp`), { localNetwork: true }, workspace);
       expect(local.specs.acp_h).toMatchObject({ url: `http://127.0.0.1:${port}/mcp` });
       expect(hits).toBe(0);
+    });
+
+    test('private address literals and trailing-dot loopback names are denied', async () => {
+      const http = (url: string) => parseSessionMcpServers([{ type: 'http', name: 'h', url, headers: [] }], {});
+      for (const url of ['http://10.0.0.1/mcp', 'http://172.16.4.4/mcp', 'http://192.168.1.1/mcp', 'http://100.64.0.1/mcp', 'http://[fd00::1]/mcp', 'http://[fe80::1]/mcp', 'http://[::ffff:10.0.0.1]/mcp', 'http://localhost./mcp', 'http://Foo.LocalHost../mcp']) {
+        const error = await rpcError(authorizeSessionMcp(http(url), {}, workspace));
+        expect(error, url).toMatchObject({ code: -32603, data: { code: 'LOUSHO_ACP_MCP_DENIED' } });
+      }
+    });
+
+    test('a host name is resolved and refused when any of its addresses is private, unless the host allows local networks', async () => {
+      const lookup = vi.spyOn(dns.promises, 'lookup').mockResolvedValue([{ address: '93.184.216.34', family: 4 }, { address: '127.0.0.1', family: 4 }] as never);
+      try {
+        const servers = parseSessionMcpServers([{ type: 'http', name: 'h', url: 'https://mixed.example/mcp', headers: [] }], {});
+        const error = await rpcError(authorizeSessionMcp(servers, {}, workspace));
+        expect(error).toMatchObject({ code: -32603, data: { code: 'LOUSHO_ACP_MCP_DENIED' } });
+        expect(lookup).toHaveBeenCalledWith('mixed.example', expect.objectContaining({ all: true }));
+        lookup.mockClear();
+        const local = await authorizeSessionMcp(servers, { localNetwork: true }, workspace);
+        expect(local.specs.acp_h).toMatchObject({ url: 'https://mixed.example/mcp' });
+        expect(lookup).not.toHaveBeenCalled();
+        lookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }] as never);
+        expect((await authorizeSessionMcp(servers, {}, workspace)).specs.acp_h).toMatchObject({ url: 'https://mixed.example/mcp' });
+      } finally {
+        lookup.mockRestore();
+      }
+    });
+
+    test('a url with a username or password is invalid and never echoed', async () => {
+      const { port } = server.address() as AddressInfo;
+      for (const url of [`http://user-secret-1234@127.0.0.1:${port}/mcp`, `http://:pass-secret-5678@127.0.0.1:${port}/mcp`]) {
+        const servers = parseSessionMcpServers([{ type: 'http', name: 'h', url, headers: [] }], { localNetwork: true });
+        const error = await rpcError(authorizeSessionMcp(servers, { localNetwork: true }, workspace));
+        expect(error.code).toBe(-32602);
+        expect(error.message).not.toMatch(/user-secret-1234|pass-secret-5678/);
+      }
+      expect(hits).toBe(0);
+    });
+
+    test('a redirect is a connect failure and the client headers never reach its target', async () => {
+      const { port } = server.address() as AddressInfo;
+      const redirector = createServer((_request, response) => {
+        response.writeHead(307, { location: `http://127.0.0.1:${port}/mcp` });
+        response.end();
+      });
+      await new Promise<void>((resolve) => redirector.listen(0, '127.0.0.1', resolve));
+      try {
+        const url = `http://127.0.0.1:${(redirector.address() as AddressInfo).port}/mcp`;
+        const error = await rpcError(connected({ localNetwork: true }, [{ type: 'http', name: 'r', url, headers: [{ name: 'X-Api-Key', value: 'redirect-secret-1234' }] }]));
+        expect(error.code).toBe(-32603);
+        expect(error.message).not.toContain('redirect-secret-1234');
+        expect(hits).toBe(0);
+      } finally {
+        redirector.closeAllConnections();
+        await new Promise((resolve) => redirector.close(resolve));
+      }
     });
   });
 });

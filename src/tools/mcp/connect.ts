@@ -18,6 +18,7 @@ import { SDKError } from '../../utils/sdkError';
 import { brandClass } from '../../utils/brand';
 import { loadOptionalPeer, MissingPeerDependencyError } from '../../providers/optionalPeer';
 import { loadMcpTools, type McpClientLike } from './McpToolLoader';
+import { transportFetch } from './transportFetch';
 import { assertMcpOAuth, hasMcpOAuth, isMcpAuthError, mcpAuthRequired, mcpFetch, mcpStoreMissing, storeOAuthProvider } from './mcpOAuth';
 
 /**
@@ -170,7 +171,8 @@ async function openTransport(server: McpServerSpec, authProvider?: OAuthClientPr
       () => import('@modelcontextprotocol/sdk/client/streamableHttp.js')
     );
     // With OAuth, `headers` go only to the server's own origin (mcpFetch), never to its authorization server.
-    const options = authProvider ? { authProvider, fetch: mcpFetch(server) } : { requestInit: { headers: server.headers } };
+    const custom = transportFetch(server);
+    const options = authProvider ? { authProvider, fetch: mcpFetch(server) } : { requestInit: { headers: server.headers }, ...(custom && { fetch: custom }) };
     return new StreamableHTTPClientTransport(new URL(server.url), options);
   }
   const { StdioClientTransport, getDefaultEnvironment } = await loadOptionalPeer(
