@@ -10,6 +10,7 @@ import { mockModel, type MockTurn } from '../testing';
 import { defineTool } from '../tools';
 import { OwnedResources, type AgentSessionContext } from './sessionContext';
 import { serveAcp, type ServeAcpOptions } from './serveAcp';
+import { schemaChecked, takeSchemaProblems } from './__fixtures__/acpFrames';
 
 interface Message {
   id?: number | string;
@@ -32,7 +33,7 @@ function connect(source: Parameters<typeof serveAcp>[0], options: Partial<ServeA
   const received: Message[] = [];
   let onRequest: (message: Message) => void = () => undefined;
   let next = 1;
-  const serving = serveAcp(source, {
+  const serving = serveAcp(source, schemaChecked({
     ...options,
     input: lines,
     write(line) {
@@ -41,7 +42,7 @@ function connect(source: Parameters<typeof serveAcp>[0], options: Partial<ServeA
       if (message.method && message.id !== undefined) onRequest(message);
       else if (message.id !== undefined) replies.get(message.id)?.(message);
     },
-  });
+  }));
   const send = (message: object) => input.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
   return {
     received,
@@ -73,6 +74,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   for (const root of roots) await rm(root, { recursive: true, force: true });
+  expect(takeSchemaProblems()).toEqual([]);
 });
 
 test('factory mode builds one agent per session, bound to its cwd, and closes it at EOF', async () => {

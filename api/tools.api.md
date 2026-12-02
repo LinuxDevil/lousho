@@ -165,6 +165,7 @@ interface ApprovalBinding {
     resource: string;
     sessionId?: string;
     toolName: string;
+    turnId?: string;
 }
 
 // @public
