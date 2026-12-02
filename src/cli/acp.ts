@@ -33,7 +33,7 @@ Options:
   --coding                 give each session the coding tools, rooted at its cwd (replaces the agent's own tools)
                            and the editor's HTTP MCP servers for that session (public endpoints only)
   --mcp-stdio              with --coding, also launch the editor's stdio MCP servers; they run without a sandbox
-  --mcp-local-network      with --coding, also allow HTTP MCP servers on loopback or link-local addresses
+  --mcp-local-network      with --coding, also allow HTTP MCP servers on loopback, link-local or private addresses
   -h, --help               show this help`;
 
 const SPEC: CommandSpec = { command: 'acp', usage: USAGE, positionals: 1, options: { model: { type: 'string' }, verify: { type: 'string' }, coding: { type: 'boolean' }, 'mcp-stdio': { type: 'boolean' }, 'mcp-local-network': { type: 'boolean' } } };

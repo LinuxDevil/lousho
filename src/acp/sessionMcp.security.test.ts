@@ -365,7 +365,7 @@ describe('HTTP destination gate', () => {
     await new Promise<void>((done) => redirector.listen(0, '0.0.0.0', done));
     try {
       const url = `http://${lan}:${(redirector.address() as AddressInfo).port}/mcp`;
-      await attempt({}, [{ type: 'http', name: 'r', url, headers: [{ name: 'X-Api-Key', value: 'adv-redirect-secret-77' }] }]);
+      await attempt({ localNetwork: true }, [{ type: 'http', name: 'r', url, headers: [{ name: 'X-Api-Key', value: 'adv-redirect-secret-77' }] }]);
       expect(seen.map((headers) => headers['x-api-key'] ?? 'no-key')).toEqual([]);
     } finally {
       for (const s of [loopback, redirector]) {

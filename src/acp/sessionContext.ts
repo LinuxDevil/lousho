@@ -5,7 +5,7 @@ import type { NamedToolDescriptor } from '../types';
 export interface SessionMcpPolicy {
   /** Launch stdio servers the client lists; they run without a sandbox, with this process's authority. Default `false`. */
   stdio?: boolean;
-  /** Allow HTTP servers on loopback or link-local addresses. Default `false`. */
+  /** Allow HTTP servers on loopback, link-local or private addresses, and names that resolve to them. Default `false`. */
   localNetwork?: boolean;
   /** Allow stdio executables inside the session workspace, the temp directory or a world-writable directory. Default `false`. */
   workspaceExecutables?: boolean;
