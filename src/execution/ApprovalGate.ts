@@ -79,7 +79,6 @@ export interface ApprovalBinding {
   policyVersion: string;
 }
 
-/** The first field of `expected` that differs from `pending`'s binding (a record saved without one is not checked), or undefined. */
 export function staleApprovalField(pending: Pick<PendingApproval, 'binding'>, expected: Partial<ApprovalBinding> | undefined): keyof ApprovalBinding | undefined {
   if (!expected || !pending.binding) return undefined;
   const fields: (keyof ApprovalBinding)[] = ['sessionId', 'toolName', 'resource', 'policyVersion'];
@@ -204,6 +203,8 @@ export interface ExecutionSnapshot {
   steps: number;
   /** Set on the paused run of a remote sub-agent, whose pending call cannot be decided with edited arguments. */
   remote?: boolean;
+  /** The fingerprint of the pausing run's own permission rules; a resume under other rules is refused as stale. */
+  policyVersion?: string;
   /**
    * The sessionId the paused AgentExecutor.execute() run was using for
    * durable-execution checkpointing, if any. Recorded so that

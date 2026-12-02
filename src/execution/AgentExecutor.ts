@@ -102,7 +102,7 @@ import { AgentRun, RUN_EVENTS, StreamingExecuteOptions, modelFinishReason, obser
 import type { AgentEvent } from './agentEvents';
 import { withSteerSignal, type InputQueue } from './inputQueue';
 import { assertOutputSchema, OutputError, outputInstruction, outputRepairMessage, truncatedOutput, validateOutput, type OutputSpec } from './structuredOutput';
-import { approvalBinding, PLAN_MODE_INSTRUCTION, permissionModeOf, type PermissionOptions } from './permissions';
+import { approvalBinding, PLAN_MODE_INSTRUCTION, permissionModeOf, permissionPolicyVersion, type PermissionOptions } from './permissions';
 import { assertToolSearchOptions, withToolSearch, type ToolSearchOptions } from './toolSearch';
 import { withDeferral } from './toolDeferral';
 import { RUN_CODE_TOOL, codeModeOf, nestedToolCaller, withCodeMode } from './codeMode';
@@ -2026,8 +2026,10 @@ export class AgentExecutor {
     // resumable 'in-progress' checkpoint, never one naming a lost approval.
     if (approvalStore) {
       const fingerprint = record.snapshot.agentFingerprint ?? (await ensureFingerprint(options, state));
+      const policyVersion = permissionPolicyVersion(options.permissions);
       for (const entry of records) {
         entry.snapshot.agentFingerprint ??= fingerprint;
+        entry.snapshot.policyVersion ??= policyVersion;
         await approvalStore.save(entry.pending, entry.snapshot);
       }
     }

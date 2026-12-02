@@ -506,6 +506,50 @@ describe('SEC-02: an approval is decided only by the agent that paused', () => {
     await strict.approvals.resolve({ id: paused.approvalId!, approved: true });
     expect(write.calls).toEqual([{ path: 'notes.txt' }]);
   });
+
+  for (const [label, name] of [
+    ['two unnamed agents', undefined],
+    ['two same-named agents', 'worker'],
+  ] as const) {
+    it(`ADV-B6: ${label} with different rules cannot decide each other's approvals`, async () => {
+      const approvalStore = new InMemoryApprovalStore();
+      const strictWrite = writeFile();
+      const laxWrite = writeFile();
+      const strict = createAgent({ ...(name && { name }), provider: mockModel([callWrite('notes.txt'), 'done']), tools: [strictWrite.defined], permissions: [noEtc], approvalStore });
+      const lax = createAgent({ ...(name && { name }), provider: mockModel(['done']), tools: [laxWrite.defined], approvalStore });
+
+      const paused = await strict.send('go');
+      await expect(lax.approvals.resolve({ id: paused.approvalId!, approved: true, args: { path: '/etc/passwd' } })).rejects.toMatchObject({ code: 'LOUSHO_APPROVAL_STALE' });
+      expect([...strictWrite.calls, ...laxWrite.calls]).toEqual([]);
+      expect(await strict.approvals.get(paused.approvalId!)).toBeDefined();
+    });
+
+    it(`ADV-B6: ${label} with the same rules can decide each other's approvals`, async () => {
+      const approvalStore = new InMemoryApprovalStore();
+      const firstWrite = writeFile();
+      const secondWrite = writeFile();
+      const first = createAgent({ ...(name && { name }), provider: mockModel([callWrite('notes.txt'), 'done']), tools: [firstWrite.defined], permissions: [noEtc], approvalStore });
+      const second = createAgent({ ...(name && { name }), provider: mockModel(['done']), tools: [secondWrite.defined], permissions: [noEtc], approvalStore });
+
+      const paused = await first.send('go');
+      const result = await second.approvals.resolve({ id: paused.approvalId!, approved: true, args: { path: '/etc/passwd' } });
+      expect([...firstWrite.calls, ...secondWrite.calls]).toEqual([]);
+      expect(String(toolMessage(result.messages, 'call_w')?.content)).toContain('No system files');
+      await expect(second.approvals.resolve({ id: paused.approvalId!, approved: true })).rejects.toMatchObject({ code: 'LOUSHO_APPROVAL_NOT_FOUND' });
+    });
+  }
+
+  it('ADV-B6: a pause saved without a policy version keeps resolving', async () => {
+    const approvalStore = new InMemoryApprovalStore();
+    const write = writeFile();
+    const agent = createAgent({ provider: mockModel([callWrite('notes.txt'), 'done']), tools: [write.defined], permissions: [noEtc], approvalStore });
+    const paused = await agent.send('go');
+    const claimed = (await approvalStore.resolve(paused.approvalId!))!;
+    const { policyVersion: _dropped, ...legacy } = claimed.snapshot;
+    await approvalStore.save(claimed.pending, legacy);
+    await agent.approvals.resolve({ id: paused.approvalId!, approved: true });
+    expect(write.calls).toEqual([{ path: 'notes.txt' }]);
+  });
 });
 
 describe('S5.2-k: modes narrow authority, never widen it', () => {

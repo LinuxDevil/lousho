@@ -81,6 +81,7 @@ describe('scrubSecrets', () => {
   it('redacts the password of a URL credential and keeps the user and host', () => {
     expect(scrubSecrets('postgres://admin:' + 'Zx9hunter2' + '@db.internal:5432/app')).toBe('postgres://admin:[redacted]@db.internal:5432/app');
     expect(scrubSecrets('see https://example.com:8080/path and a@b.c')).toBe('see https://example.com:8080/path and a@b.c');
+    expect(scrubSecrets('redis://:' + 'Zx9hunter2' + '@cache:6379/0')).toBe('redis://:[redacted]@cache:6379/0');
   });
 
   it('redacts an AWS secret access key value', () => {
@@ -93,6 +94,7 @@ describe('scrubSecrets', () => {
     const token = Buffer.from('admin:' + 'hunter2pass').toString('base64');
     expect(scrubSecrets(`Authorization: Basic ${token}`)).toBe('Authorization: Basic [redacted]');
     expect(scrubSecrets('Basic research shows Basic Questions matter')).toBe('Basic research shows Basic Questions matter');
+    expect(scrubSecrets('see Basic Operations and Basic Arithmetic')).toBe('see Basic Operations and Basic Arithmetic');
   });
 
   it('leaves ordinary words and short look-alikes alone', () => {

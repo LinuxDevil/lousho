@@ -40,11 +40,12 @@ const BEARER = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi;
 
 const BASIC = /\b(Basic\s+)([A-Za-z0-9+/]{8,}={0,2})/gi;
 
-const URL_PASSWORD = /\b([A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/[^\s:/@]{1,128}:)[^\s/@]{1,256}@/g;
+const URL_PASSWORD = /\b([A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/[^\s:/@]{0,128}:)[^\s/@]{1,256}@/g;
 
 const AWS_SECRET = /\b((?:aws_)?secret_access_key["']?\s*[=:]\s*["']?)[A-Za-z0-9/+=]{16,}/gi;
 
 function isBasicCredential(token: string): boolean {
+  if (token.length < 12 || !/[+/=\d]/.test(token)) return false;
   try {
     return atob(token).includes(':');
   } catch {

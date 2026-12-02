@@ -318,7 +318,6 @@ export function inheritPermissionMode(
 
 const MODE_STRICTNESS: Readonly<Record<PermissionMode, number>> = { bypassPermissions: 0, acceptEdits: 1, default: 2, dontAsk: 3, plan: 4 };
 
-/** The stricter of two permission modes: a child or a client setting can narrow a mode, never widen it. */
 export function stricterPermissionMode(a: PermissionMode, b: PermissionMode): PermissionMode {
   return MODE_STRICTNESS[b] > MODE_STRICTNESS[a] ? b : a;
 }
@@ -329,7 +328,6 @@ function layersOf(rules: readonly PermissionRule[]): readonly (readonly Permissi
   return permissionLayers.get(rules) ?? [rules];
 }
 
-/** A child's rules under its parent's: a deny of either wins, then an ask, and an allow needs the parent's allow. */
 export function intersectPermissions(
   parent: readonly PermissionRule[] | undefined,
   own: readonly PermissionRule[] | undefined
@@ -341,12 +339,10 @@ export function intersectPermissions(
   return combined;
 }
 
-/** Whether `rules` hold a restriction (a `deny` or `ask` rule) that an unbounded remote agent could not be held to. */
 export function hasHardRestriction(rules: readonly PermissionRule[] | undefined): boolean {
   return (rules ?? []).some((rule) => rule.action === 'deny' || rule.action === 'ask');
 }
 
-/** A fingerprint of permission rules, recorded with each approval and remembered grant so a policy change makes them stale. */
 export function permissionPolicyVersion(rules: readonly PermissionRule[] | undefined): string {
   const matcherKey = (matcher: PermissionToolMatcher): unknown =>
     typeof matcher === 'string' ? matcher : matcher instanceof RegExp ? String(matcher) : matcher.map(matcherKey);
@@ -358,7 +354,6 @@ export function permissionPolicyVersion(rules: readonly PermissionRule[] | undef
   );
 }
 
-/** The binding a pause records for a call of `toolName` with `args`, under the run's session and rules. */
 export function approvalBinding(
   runtime: Pick<ExecuteOptions, 'permissions' | 'sessionId' | 'contextSessionId'>,
   toolName: string,
@@ -368,18 +363,15 @@ export function approvalBinding(
   return { ...(sessionId !== undefined && { sessionId }), toolName, resource: approvalResource(toolName, args), policyVersion: permissionPolicyVersion(runtime.permissions) };
 }
 
-/** The run-options key a remote sub-agent bounded by {@link boundByLeadPermissions} reads the lead's rules from. */
 export const LEAD_PERMISSIONS = Symbol('lousho.leadPermissions');
 
 const boundedRemotes = new WeakSet<object>();
 
-/** Marks a remote sub-agent that applies the lead's rules (its run options' {@link LEAD_PERMISSIONS}) to its own calls. */
 export function boundByLeadPermissions<T extends object>(agent: T): T {
   boundedRemotes.add(agent);
   return agent;
 }
 
-/** Whether `agent` was marked by {@link boundByLeadPermissions}. */
 export function isBoundByLeadPermissions(agent: object): boolean {
   return boundedRemotes.has(agent);
 }

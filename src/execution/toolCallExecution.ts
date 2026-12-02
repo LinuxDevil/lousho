@@ -241,7 +241,6 @@ export async function gateToolCall(toolCall: ToolCall, ctx: ToolCallContext, hoo
   }
 }
 
-/** Re-checks an approved call on its final arguments under the current policy: its refusal, or the arguments to run. */
 export async function recheckApprovedCall(
   toolCall: ToolCall,
   ctx: ToolCallContext,

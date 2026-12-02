@@ -184,6 +184,11 @@ async function resumeObserved(
   }
   const resolvingAgent = observed.currentAgent?.name;
   const owningAgent = claimed.snapshot.agent.name;
+  const pausedPolicy = claimed.snapshot.policyVersion;
+  if (pausedPolicy !== undefined && pausedPolicy !== permissionPolicyVersion(observed.permissions)) {
+    await approvalStore.save(claimed.pending, claimed.snapshot);
+    throw new SDKError(`Approval '${decision.id}' was paused under other permission rules than this agent's; decide it with the agent that paused.`, 'LOUSHO_APPROVAL_STALE');
+  }
   if (resolvingAgent && owningAgent && resolvingAgent !== owningAgent) {
     await approvalStore.save(claimed.pending, claimed.snapshot);
     throw new SDKError(`Approval '${decision.id}' belongs to agent '${owningAgent}', not '${resolvingAgent}'; decide it with the agent that paused.`, 'LOUSHO_APPROVAL_STALE');

@@ -839,6 +839,7 @@ interface ExecutionSnapshot {
     heldSubagent?: SubagentSuspension;
     metadata?: Record<string, unknown>;
     pendingToolCall: PendingApproval;
+    policyVersion?: string;
     principal?: Principal;
     remainingToolCalls?: ToolCall[];
     remote?: boolean;

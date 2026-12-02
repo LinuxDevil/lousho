@@ -74,7 +74,6 @@ export function approvalMarker(args: unknown, options: { automatic?: boolean; re
   };
 }
 
-/** The canonical resource of a call: a stable hash of the tool name and its arguments, whatever their key order. */
 export function approvalResource(toolName: string, args: unknown): string {
   return cyrb53(JSON.stringify([toolName, args ?? null], sortKeys));
 }
