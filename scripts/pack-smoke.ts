@@ -238,6 +238,26 @@ function checkTypes(project: string): void {
     else log(`tsc --noEmit (${name}): root + ./testing + ./tools + ./hooks types resolve`);
   }
   checkStrictLibs(project, tsc);
+  checkCommonJsLibs(project, tsc);
+}
+
+function checkCommonJsLibs(project: string, tsc: string): void {
+  const entry = [
+    `import { AcpClient, type AcpClientEvent, type AcpRemoteSession } from '${SDK_NAME}';`,
+    `export type E = AcpClientEvent;`,
+    `export type S = AcpRemoteSession;`,
+    `export const start = AcpClient.start;`,
+  ].join('\n');
+  fs.writeFileSync(path.join(project, 'cjs-libs-entry.ts'), entry + '\n');
+  const cfg = {
+    compilerOptions: { module: 'node16', moduleResolution: 'node16', target: 'es2022', strict: true, noEmit: true, skipLibCheck: false, types: ['node'] },
+    files: ['cjs-libs-entry.ts'],
+  };
+  fs.writeFileSync(path.join(project, 'tsconfig.cjs-libs.json'), JSON.stringify(cfg, null, 2));
+  const res = run(process.execPath, [tsc, '-p', 'tsconfig.cjs-libs.json'], project);
+  const output = `${res.stdout}${res.stderr}`;
+  if (output.includes('@agentclientprotocol/sdk')) fail(`tsc (commonjs node16, skipLibCheck: false): the declarations require the ESM-only ACP SDK:\n${output}`);
+  else log('tsc --noEmit (commonjs node16, skipLibCheck: false): AcpClient declarations do not require @agentclientprotocol/sdk');
 }
 
 /**

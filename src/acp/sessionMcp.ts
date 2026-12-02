@@ -6,7 +6,7 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'no
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { noopLogger, type Logger } from '../execution/logger';
 import { scrubSecrets } from '../execution/scrubSecrets';
-import { commandEnv } from '../security/commandEnv';
+import { commandEnv, refusedEnvName } from '../security/commandEnv';
 import { resolvePublicAddresses, SsrfBlockedError } from '../security/privateAddress';
 import type { McpServerSpec } from '../spec/schema';
 import { connectMcp } from '../tools/mcp/connect';
@@ -30,7 +30,6 @@ const MAX_NAME = 48;
 const NAME = new RegExp(`^[A-Za-z0-9_-]{1,${MAX_NAME}}$`);
 const CONNECT_TIMEOUT_MS = 30_000;
 const TEMP_ROOTS = ['/tmp', '/private/tmp'];
-const LOADER_ENV = /^(?:LD_|DYLD_)|^(?:NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONSTARTUP|PERL5OPT|PERL5LIB|RUBYOPT|BASH_ENV|ENV)$/i;
 const STDIO_OPT_IN = 'stdio MCP servers listed by the client run without a sandbox, with this agent\'s authority, so they are off; '
   + 'the host can opt in with serveAcp({ factory, mcp: { stdio: true } }) or `lousho acp --coding --mcp-stdio`';
 
@@ -50,7 +49,7 @@ function pairs(value: unknown, field: 'env' | 'headers', server: string): Record
     }
     const key = field === 'headers' ? entry.name.toLowerCase() : entry.name;
     if (seen.has(key)) throw invalid(`MCP server '${server}': ${field} lists '${entry.name}' twice.`);
-    if (field === 'env' && LOADER_ENV.test(entry.name)) throw invalid(`MCP server '${server}': env cannot set '${entry.name}'.`);
+    if (field === 'env' && refusedEnvName(entry.name)) throw invalid(`MCP server '${server}': env cannot set '${entry.name}'.`);
     seen.add(key);
     out[entry.name] = entry.value;
   }
