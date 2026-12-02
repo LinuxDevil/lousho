@@ -317,7 +317,7 @@ async function runRemoteTask(remote: RemoteSubagent, args: TaskArgs, toolOptions
   const leadPermissions = scope?.runtime.permissions;
   const bounded = isBoundByLeadPermissions(remote);
   if (!bounded && hasHardRestriction(leadPermissions)) {
-    throw toolFailure(`The lead's permission rules deny some calls, and the sub-agent '${args.agent}' runs under its own permissions, which cannot be held to them.`);
+    throw toolFailure(`The lead's permission rules deny or ask for some calls, and the sub-agent '${args.agent}' runs under its own permissions, which cannot be held to them.`);
   }
   const paused = scope?.resume && { snapshot: scope.resume.suspension.snapshot, decision: scope.resume.decision };
   const sessionId = paused?.snapshot.sessionId ?? task.remoteSessionId ?? newId('task');
@@ -342,6 +342,7 @@ async function runRemoteTask(remote: RemoteSubagent, args: TaskArgs, toolOptions
     if (error instanceof SubagentApprovalPause) {
       error.resumeArgs = { taskId: task.taskId };
       error.snapshot.usage = reported;
+      error.snapshot.remote = true;
     }
     throw error;
   }

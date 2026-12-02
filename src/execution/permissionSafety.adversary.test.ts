@@ -283,7 +283,7 @@ describe('ADV-2A child elevation: a sub-agent never exceeds its lead', () => {
     expect(result.finishReason).toBe('awaiting-approval');
   });
 
-  it.fails("ADV-C6 (by design, known gap): a child's allow('*') skips its tool's own needsApproval when the lead has no matching rule", async () => {
+  it("ADV-C6: a child's allow('*') does not skip its tool's own needsApproval when the lead has no matching rule", async () => {
     const write = writeFile();
     const lead = createAgent({ provider: mockModel([callTask('worker'), 'done']), subagents: { worker: childOf(write, { permissions: [allow('*')] }) } });
     const result = await lead.send('go');
@@ -291,7 +291,7 @@ describe('ADV-2A child elevation: a sub-agent never exceeds its lead', () => {
     expect(result.finishReason).toBe('awaiting-approval');
   });
 
-  it.fails('ADV-C7 (by design, known gap): an unbounded remote child runs under a lead whose rules only ask', async () => {
+  it("ADV-C7: an unbounded remote child is refused under a lead whose rules only ask", async () => {
     const prompts: string[] = [];
     const remote = defineRemoteSubagent({ description: 'Deployed elsewhere', run: async (prompt) => (prompts.push(prompt), 'remote done') });
     const lead = createAgent({ provider: mockModel([callTask('remote'), 'done']), subagents: { remote }, permissions: [allow('task'), ask('*')] });

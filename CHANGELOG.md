@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Security: an approved call is checked again when it resumes, on its final arguments and under the current policy. A `deny` rule or the tool's own deny wins over the approval and over `bypassPermissions`, and edited arguments pass the tool guardrails again. This means `needsApproval` and `rule.when` run again on resume; if either throws, the approved call ends as an error result instead of running.
+- Security: a sub-agent or handoff target gets the intersection of its parent's permission rules and its own. A `deny` from either wins, then an `ask`. An `allow` takes effect only when the outermost lead's rules allow the call too, so a child's `allow('*')` no longer skips a tool's own `needsApproval` (also when the lead sets no rules). The stricter permission mode of the two applies, and a lead without a mode counts as `'default'`, so a child's `bypassPermissions` or `acceptEdits` no longer applies under it.
+- Security: approving a remote sub-agent's pause with edited `args` is refused with `LOUSHO_CONFIG_INVALID` (the edit was dropped before); decide it without `args`.
+- Security: an agent that shares an approval store with another agent can no longer decide that agent's approvals: the decision is refused with `LOUSHO_APPROVAL_STALE` and the approval stays pending. Agents are told apart by name.
+- Security: a hosted tool that an unconditional `deny` rule names is no longer sent to the model, in every permission mode.
+- Breaking: a lead with any `deny` or `ask` rule can no longer delegate to a remote sub-agent that is not bound by the lead's rules. The `task` call fails with an error saying the remote agent cannot be held to those rules. To keep delegating, remove the rule from the lead, use a local sub-agent, or use a remote agent that applies the lead's rules (`piAgent`).
+- `piAgent` applies the lead's rules to its own tool calls and checks `deny` rules before calls allowed once.
+- Pauses record an `ApprovalBinding` (session, tool, canonical resource, policy version), exported from `lousho`. A decision that names a different binding is refused with `LOUSHO_APPROVAL_STALE` and the approval stays pending. Remembered session grants are tied to the permission policy version.
+- Secrets are scrubbed from tool errors (message and name), `tool.error` and error events, remote sub-agent text and the warning logged when an `onEvent` listener throws. The scrubber also redacts URL passwords (`scheme://user:pass@`), AWS secret access key values and `Basic` credentials.
+
 ## [1.0.0-alpha.139] - 2026-12-01
 
 - Add an approval-gated coding profile and a headless coding-task API with scoped edit proposals and stale-content checks.

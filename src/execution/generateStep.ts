@@ -157,7 +157,7 @@ export async function prepareGenerateRequest(
   // A steer aborts this call alone (`callSignal`), the run's signal all of them.
   const signal = withSteerSignal(options.signal, callSignal);
   // Read the mode at every call, so a switch to plan mode drops non-read-only hosted tools from the next one.
-  const hostedTools = hostedToolsInMode(options.hostedTools, permissionModeOf(options));
+  const hostedTools = hostedToolsInMode(options.hostedTools, permissionModeOf(options), options.permissions);
   // The tools of this call, from the transcript as it is now (deferred tools load through `tool_search`).
   const deferral = deferralOf(options);
   const sent = visibleTools(tools, messages, deferral);

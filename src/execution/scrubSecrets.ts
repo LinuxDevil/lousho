@@ -38,9 +38,28 @@ const SECRET_PATTERNS: RegExp[] = [
 /** `Bearer <token>`: the word is kept, the token is redacted. */
 const BEARER = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi;
 
+const BASIC = /\b(Basic\s+)([A-Za-z0-9+/]{8,}={0,2})/gi;
+
+const URL_PASSWORD = /\b([A-Za-z][A-Za-z0-9+.-]{0,31}:\/\/[^\s:/@]{1,128}:)[^\s/@]{1,256}@/g;
+
+const AWS_SECRET = /\b((?:aws_)?secret_access_key["']?\s*[=:]\s*["']?)[A-Za-z0-9/+=]{16,}/gi;
+
+function isBasicCredential(token: string): boolean {
+  try {
+    return atob(token).includes(':');
+  } catch {
+    return false;
+  }
+}
+
 /** Replaces API-key shapes in `text` with `[redacted]`. */
 export function scrubSecrets(text: string): string {
-  let scrubbed = text.replace(BEARER, `$1${REDACTED}`).replace(SK_KEY, (key) => (/\d/.test(key) ? REDACTED : key));
+  let scrubbed = text
+    .replace(BEARER, `$1${REDACTED}`)
+    .replace(BASIC, (match, prefix: string, token: string) => (isBasicCredential(token) ? `${prefix}${REDACTED}` : match))
+    .replace(URL_PASSWORD, `$1${REDACTED}@`)
+    .replace(AWS_SECRET, `$1${REDACTED}`)
+    .replace(SK_KEY, (key) => (/\d/.test(key) ? REDACTED : key));
   for (const pattern of SECRET_PATTERNS) {
     scrubbed = scrubbed.replace(pattern, REDACTED);
   }

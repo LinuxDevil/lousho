@@ -104,7 +104,7 @@ export function toolErrorResult(input: ToolErrorInput): ToolErrorResult {
   return {
     ...details,
     ...(sandboxError !== undefined && { sandboxError }),
-    error: typeof err?.name === 'string' && err.name ? err.name : DEFAULT_ERROR_NAME[kind],
+    error: typeof err?.name === 'string' && err.name ? scrubSecrets(err.name) : DEFAULT_ERROR_NAME[kind],
     toolName,
     message:
       raw.length > MAX_TOOL_ERROR_MESSAGE_LENGTH

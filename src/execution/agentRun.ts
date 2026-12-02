@@ -238,7 +238,7 @@ export type RunStarter = (wiring: {
 function toEventError(error: unknown): AgentEventError {
   const err = error as { name?: unknown; message?: unknown; code?: unknown } | null | undefined;
   return {
-    name: typeof err?.name === 'string' && err.name ? err.name : 'Error',
+    name: typeof err?.name === 'string' && err.name ? scrubSecrets(err.name) : 'Error',
     message: scrubSecrets(typeof err?.message === 'string' ? err.message : String(error)),
     ...(typeof err?.code === 'string' && err.code && { code: err.code }),
   };
@@ -352,7 +352,7 @@ class RunEvents {
   private listenerFailed(error: unknown): void {
     if (this.listenerErrorReported) return;
     this.listenerErrorReported = true;
-    console.warn(`[lousho] An onEvent listener threw (${error instanceof Error ? error.message : String(error)}); the run continues. Further listener errors in this run are not reported.`);
+    console.warn(`[lousho] An onEvent listener threw (${scrubSecrets(error instanceof Error ? error.message : String(error))}); the run continues. Further listener errors in this run are not reported.`);
   }
 
   private toolStarted(toolCall: ToolCall, subagent?: SubagentInfo, parent?: string): void {
@@ -412,7 +412,7 @@ class RunEvents {
         type: 'tool.error',
         toolCallId,
         toolName,
-        error: { name: typeof name === 'string' ? name : 'Error', message: scrubSecrets(outcome.error) },
+        error: { name: typeof name === 'string' ? scrubSecrets(name) : 'Error', message: scrubSecrets(outcome.error) },
         durationMs,
         ...parentOf(parent),
       },

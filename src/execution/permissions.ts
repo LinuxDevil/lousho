@@ -282,11 +282,25 @@ const READ_ONLY_HOSTED_TYPES: ReadonlySet<HostedTool['type']> = new Set<HostedTo
  * runs a hosted tool inside the request, so no per-call check can stop it:
  * plan mode leaves out every hosted tool that is not read-only (`webSearch()`
  * and `fileSearch()` stay). The other modes send them all (a hosted call never
- * asks, so `dontAsk` has nothing to refuse).
+ * asks, so `dontAsk` has nothing to refuse). A hosted tool an unconditional
+ * `deny` rule names is left out in every mode.
  */
-export function hostedToolsInMode(hostedTools: readonly HostedTool[] | undefined, mode: PermissionMode): readonly HostedTool[] | undefined {
-  if (mode !== 'plan' || !hostedTools) return hostedTools;
-  return hostedTools.filter((tool) => READ_ONLY_HOSTED_TYPES.has(tool.type));
+export function hostedToolsInMode(
+  hostedTools: readonly HostedTool[] | undefined,
+  mode: PermissionMode,
+  rules?: readonly PermissionRule[]
+): readonly HostedTool[] | undefined {
+  if (!hostedTools) return hostedTools;
+  const allowed = rules ? hostedTools.filter((tool) => !deniedOutright(rules, tool.name)) : hostedTools;
+  if (mode !== 'plan') return allowed.length === hostedTools.length ? hostedTools : allowed;
+  return allowed.filter((tool) => READ_ONLY_HOSTED_TYPES.has(tool.type));
+}
+
+function deniedOutright(rules: readonly PermissionRule[], toolName: string): boolean {
+  return layersOf(rules).some((layer) => {
+    const rule = layer.find((candidate) => matchesTool(candidate.tool, toolName));
+    return rule?.action === 'deny' && !rule.when;
+  });
 }
 
 /**
@@ -298,7 +312,6 @@ export function inheritPermissionMode(
   lead: PermissionOptions['permissionMode'],
   own: PermissionOptions['permissionMode']
 ): PermissionOptions['permissionMode'] {
-  if (lead === undefined) return own;
   if (own === undefined) return lead;
   return () => stricterPermissionMode(permissionModeOf({ permissionMode: lead }), permissionModeOf({ permissionMode: own }));
 }
@@ -316,23 +329,21 @@ function layersOf(rules: readonly PermissionRule[]): readonly (readonly Permissi
   return permissionLayers.get(rules) ?? [rules];
 }
 
-/**
- * A child's rules under its parent's: the rules of both, in order (an audit `rule.index` counts across both),
- * decided as an intersection - a `deny` of either wins, then an `ask` of either, then an `allow`.
- */
+/** A child's rules under its parent's: a deny of either wins, then an ask, and an allow needs the parent's allow. */
 export function intersectPermissions(
   parent: readonly PermissionRule[] | undefined,
   own: readonly PermissionRule[] | undefined
 ): readonly PermissionRule[] | undefined {
-  if (!parent || !own) return parent ?? own;
-  const combined = [...parent, ...own];
-  permissionLayers.set(combined, [...layersOf(parent), ...layersOf(own)]);
+  if (!own) return parent;
+  const root = parent ?? [];
+  const combined = [...root, ...own];
+  permissionLayers.set(combined, [...layersOf(root), ...layersOf(own)]);
   return combined;
 }
 
-/** Whether `rules` hold a hard restriction (a `deny` rule) that an unbounded remote agent could not be held to. */
+/** Whether `rules` hold a restriction (a `deny` or `ask` rule) that an unbounded remote agent could not be held to. */
 export function hasHardRestriction(rules: readonly PermissionRule[] | undefined): boolean {
-  return (rules ?? []).some((rule) => rule.action === 'deny');
+  return (rules ?? []).some((rule) => rule.action === 'deny' || rule.action === 'ask');
 }
 
 /** A fingerprint of permission rules, recorded with each approval and remembered grant so a policy change makes them stale. */
@@ -473,9 +484,8 @@ async function firstMatch(
   return -1;
 }
 
-const ACTION_PRECEDENCE: readonly PermissionAction[] = ['deny', 'ask', 'allow'];
+const RESTRICTING_ACTIONS: readonly PermissionAction[] = ['deny', 'ask'];
 
-/** Index of the rule that decides the call: the first match, or across intersected layers the strictest layer's match. */
 async function decidingMatch(
   rules: readonly PermissionRule[],
   args: Record<string, unknown>,
@@ -490,11 +500,13 @@ async function decidingMatch(
     if (index !== -1) matches.push(offset + index);
     offset += layer.length;
   }
-  for (const action of ACTION_PRECEDENCE) {
+  for (const action of RESTRICTING_ACTIONS) {
     const index = matches.find((match) => rules[match]?.action === action);
     if (index !== undefined) return index;
   }
-  return -1;
+  const rootLength = layers[0]?.length ?? 0;
+  const rootAllow = matches.find((match) => match < rootLength && rules[match]?.action === 'allow');
+  return rootAllow ?? -1;
 }
 
 /**

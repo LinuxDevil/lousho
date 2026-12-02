@@ -78,6 +78,23 @@ describe('scrubSecrets', () => {
     expect(scrubSecrets('Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc.def')).toBe('Authorization: Bearer [redacted]');
   });
 
+  it('redacts the password of a URL credential and keeps the user and host', () => {
+    expect(scrubSecrets('postgres://admin:' + 'Zx9hunter2' + '@db.internal:5432/app')).toBe('postgres://admin:[redacted]@db.internal:5432/app');
+    expect(scrubSecrets('see https://example.com:8080/path and a@b.c')).toBe('see https://example.com:8080/path and a@b.c');
+  });
+
+  it('redacts an AWS secret access key value', () => {
+    const value = 'wJalrXUtnFEMI/K7MDENG/' + 'bPxRfiCYEXAMPLEKEY';
+    expect(scrubSecrets(`aws_secret_access_key=${value} rejected`)).toBe('aws_secret_access_key=[redacted] rejected');
+    expect(scrubSecrets(`"SECRET_ACCESS_KEY": "${value}"`)).toBe('"SECRET_ACCESS_KEY": "[redacted]"');
+  });
+
+  it('redacts Basic credentials and leaves the word Basic in prose alone', () => {
+    const token = Buffer.from('admin:' + 'hunter2pass').toString('base64');
+    expect(scrubSecrets(`Authorization: Basic ${token}`)).toBe('Authorization: Basic [redacted]');
+    expect(scrubSecrets('Basic research shows Basic Questions matter')).toBe('Basic research shows Basic Questions matter');
+  });
+
   it('leaves ordinary words and short look-alikes alone', () => {
     const text = 'use sk-learn for the task-runner-0123456789abcdef, a bearer of news, AKIA123, ghp_short';
     expect(scrubSecrets(text)).toBe(text);
@@ -89,6 +106,9 @@ describe('scrubSecrets', () => {
     ['repeated gh/lsv2/github_pat prefixes', 'ghp_lsv2_github_pat_'.repeat(20_000)],
     ['repeated Bearer words', 'Bearer '.repeat(50_000)],
     ['repeated AKIA prefixes', 'AKIA'.repeat(80_000)],
+    ['repeated URL schemes without credentials', 'a://b:'.repeat(50_000)],
+    ['repeated Basic words', 'Basic QUJDREVGR0g '.repeat(20_000)],
+    ['repeated secret_access_key prefixes', 'secret_access_key='.repeat(20_000)],
   ])('scrubs %s in linear time', (_name, text) => {
     const start = performance.now();
     scrubSecrets(text);

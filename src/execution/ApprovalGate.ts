@@ -69,9 +69,13 @@ export interface PendingApproval {
 
 /** The scope an approval binds to: session, tool, canonical resource (tool and arguments hash) and permission policy version. */
 export interface ApprovalBinding {
+  /** The session the paused run belongs to. */
   sessionId?: string;
+  /** The paused call's tool. */
   toolName: string;
+  /** A hash of the tool name and its arguments. */
   resource: string;
+  /** The permission rules' fingerprint at the pause. */
   policyVersion: string;
 }
 
@@ -166,11 +170,7 @@ export interface ApprovalDecision {
    * sign-in or a handoff; ignored with `approved: false`.
    */
   args?: Record<string, unknown>;
-  /**
-   * The binding the decider was shown (`pending.binding`). A field that
-   * differs from the pending approval's refuses the decision as stale
-   * (`LOUSHO_APPROVAL_STALE`) and leaves the approval pending.
-   */
+  /** The binding the decider was shown; a differing field refuses the decision as stale (`LOUSHO_APPROVAL_STALE`). */
   binding?: Partial<ApprovalBinding>;
 }
 
@@ -202,6 +202,8 @@ export interface ExecutionSnapshot {
   /** The call this record decides (one of `approvalGroup`, when the step paused on several). */
   pendingToolCall: PendingApproval;
   steps: number;
+  /** Set on the paused run of a remote sub-agent, whose pending call cannot be decided with edited arguments. */
+  remote?: boolean;
   /**
    * The sessionId the paused AgentExecutor.execute() run was using for
    * durable-execution checkpointing, if any. Recorded so that

@@ -70,13 +70,9 @@ interface AgentStepNode extends NodeRunOptions {
 
 // @public
 interface ApprovalBinding {
-    // (undocumented)
     policyVersion: string;
-    // (undocumented)
     resource: string;
-    // (undocumented)
     sessionId?: string;
-    // (undocumented)
     toolName: string;
 }
 
@@ -320,6 +316,7 @@ interface ExecutionSnapshot {
     pendingToolCall: PendingApproval;
     principal?: Principal;
     remainingToolCalls?: ToolCall[];
+    remote?: boolean;
     sessionId?: string;
     // (undocumented)
     steps: number;

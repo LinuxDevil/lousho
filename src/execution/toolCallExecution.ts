@@ -241,11 +241,7 @@ export async function gateToolCall(toolCall: ToolCall, ctx: ToolCallContext, hoo
   }
 }
 
-/**
- * Re-checks an approved call on the arguments it will run with, under the policy in force now: a `deny` rule or the
- * tool's own deny refuses it whatever the approval or the mode said, and `edited` arguments pass the tool guardrails
- * again. Returns the refusal, or the arguments to run (a rewriting guardrail may change them).
- */
+/** Re-checks an approved call on its final arguments under the current policy: its refusal, or the arguments to run. */
 export async function recheckApprovedCall(
   toolCall: ToolCall,
   ctx: ToolCallContext,

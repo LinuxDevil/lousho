@@ -209,13 +209,9 @@ export type AgentUIStatus = 'idle' | 'streaming' | 'awaiting-approval' | 'error'
 
 // @public
 interface ApprovalBinding {
-    // (undocumented)
     policyVersion: string;
-    // (undocumented)
     resource: string;
-    // (undocumented)
     sessionId?: string;
-    // (undocumented)
     toolName: string;
 }
 

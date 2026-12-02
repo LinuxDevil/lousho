@@ -13,6 +13,7 @@ export {
   ASK_QUESTION_TOOL_NAME,
   approvalExpired,
   describeApproval,
+  type ApprovalBinding,
   type ApprovalDecision,
   type ApprovalGroupMember,
   type ApprovalKind,

@@ -182,6 +182,12 @@ async function resumeObserved(
     await approvalStore.save(claimed.pending, claimed.snapshot);
     throw new SDKError(`The decision on approval '${decision.id}' was made for another ${stale} than the approval is bound to; decide it again.`, 'LOUSHO_APPROVAL_STALE');
   }
+  const resolvingAgent = observed.currentAgent?.name;
+  const owningAgent = claimed.snapshot.agent.name;
+  if (resolvingAgent && owningAgent && resolvingAgent !== owningAgent) {
+    await approvalStore.save(claimed.pending, claimed.snapshot);
+    throw new SDKError(`Approval '${decision.id}' belongs to agent '${owningAgent}', not '${resolvingAgent}'; decide it with the agent that paused.`, 'LOUSHO_APPROVAL_STALE');
+  }
   // A call of a step paused on several - the step runs once the last of them is decided.
   const grouped = (claimed.snapshot.approvalGroup?.length ?? 0) > 1;
   const claim = await recordToResume(claimed, decision, approvalStore, toolRegistry, observed, checkpointStore, grouped);
@@ -493,6 +499,12 @@ const editedCalls = new WeakSet<PendingApproval>();
  * arguments the schema refuses, `LOUSHO_CONFIG_INVALID` for a pause whose
  * arguments cannot be edited.
  */
+function pausedRemotely(snapshot: ExecutionSnapshot): boolean {
+  let leaf = snapshot;
+  while (leaf.subagent) leaf = leaf.subagent.snapshot;
+  return leaf.remote === true;
+}
+
 async function withEditedArgs(
   record: ResolvedApproval,
   decision: ApprovalDecision,
@@ -500,7 +512,11 @@ async function withEditedArgs(
   executeOptions: ResumeExecuteOptions
 ): Promise<ResolvedApproval> {
   const { pending, snapshot } = record;
-  if (!decision.approved || decision.args === undefined || snapshot.subagent) return record;
+  if (!decision.approved || decision.args === undefined) return record;
+  if (pausedRemotely(snapshot)) {
+    throw new ConfigurationError(`Approval '${decision.id}' is a remote sub-agent's call, whose arguments cannot be edited: decide it without 'args'.`, 'args');
+  }
+  if (snapshot.subagent) return record;
   const kind = describeApproval(pending).kind;
   if ((kind !== undefined && kind !== 'tool') || handoffNamed(executeOptions, pending.toolName)) {
     throw new ConfigurationError(`Approval '${decision.id}' is a ${kind ?? 'handoff'}, whose arguments cannot be edited: decide it without 'args'.`, 'args');
@@ -1016,7 +1032,6 @@ async function decidedToolMessage(
   return { message: { ...message, metadata: { ...message.metadata, ...marker } } };
 }
 
-/** {@link recheckApprovedCall} for the decided call: its refusal, or the call to run. */
 async function recheckApproved(
   ctx: ResumeContext,
   pending: PendingApproval,

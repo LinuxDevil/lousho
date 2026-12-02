@@ -76,13 +76,9 @@ export function applyInputTransformation<T extends FlowDefinitionNode>(flowDef: 
 
 // @public
 interface ApprovalBinding {
-    // (undocumented)
     policyVersion: string;
-    // (undocumented)
     resource: string;
-    // (undocumented)
     sessionId?: string;
-    // (undocumented)
     toolName: string;
 }
 

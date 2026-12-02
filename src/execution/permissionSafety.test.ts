@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { z } from 'zod';
 import { createAgent } from '../createAgent';
 import { defineTool } from '../tools/defineTool';
@@ -24,6 +24,10 @@ import { staleApprovalField } from './ApprovalGate';
 import { toolErrorResult } from './toolErrors';
 import { AgentExecutor } from './AgentExecutor';
 import { ToolRegistry } from '../tools';
+import { GuardrailError } from './ioGuardrails';
+import { SubagentApprovalPause } from './subagentRuntime';
+import { InMemoryApprovalStore } from './InMemoryApprovalStore';
+import { codeInterpreter, webSearch } from '../tools/hosted';
 
 const SECRET = 'sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX1234';
 
@@ -109,7 +113,53 @@ describe('S5.2-e: an approval is rechecked on its final arguments', () => {
     const outcome = await agent.approvals.resolve({ id: paused.approvalId!, approved: true, args: { path: '/etc/shadow' } }).catch((error: unknown) => error);
 
     expect(write.calls).toEqual([]);
-    expect(outcome).toBeDefined();
+    expect(outcome).toBeInstanceOf(GuardrailError);
+    expect(outcome).toMatchObject({ code: 'LOUSHO_GUARDRAIL_TRIPPED', guardrail: { name: 'no-etc', reason: 'system path' } });
+  });
+
+  it('S5.2-e: in a group of two approvals, the one edited to a denied path is denied and the other runs', async () => {
+    const write = writeFile();
+    const agent = createAgent({
+      provider: mockModel([{ toolCalls: [{ name: 'write_file', args: { path: 'a.txt' }, id: 'c1' }, { name: 'write_file', args: { path: 'b.txt' }, id: 'c2' }] }, 'done']),
+      tools: [write.defined],
+      permissions: [noEtc],
+    });
+
+    const paused = await agent.send('go');
+    expect(paused.approvalIds).toHaveLength(2);
+    const pending = await Promise.all(paused.approvalIds!.map((id) => agent.approvals.get(id)));
+    const result = await agent.approvals.resolveAll(
+      pending.map((p) => (p!.toolCallId === 'c1' ? { id: p!.id, approved: true, args: { path: '/etc/passwd' } } : { id: p!.id, approved: true }))
+    );
+
+    expect(write.calls).toEqual([{ path: 'b.txt' }]);
+    expect(toolMessage(result.messages, 'c1')?.isError).toBe(true);
+    expect(String(toolMessage(result.messages, 'c1')?.content)).toContain('No system files');
+    expect(toolMessage(result.messages, 'c2')?.isError).not.toBe(true);
+  });
+
+  it('S5.2-f: a handoff call whose deny rule turns on after the pause is denied on resume', async () => {
+    let locked = false;
+    const billingModel = mockModel(['Billing here.']);
+    const billing = createAgent({ name: 'billing', description: 'Answers billing questions', provider: billingModel });
+    const triage = createAgent({
+      name: 'triage',
+      description: 'Routes the user',
+      provider: mockModel([{ toolCalls: [{ name: 'transfer_to_billing', args: { reason: 'billing' }, id: 'call_h' }] }, 'done']),
+      handoffs: [billing],
+      permissions: [{ tool: 'transfer_to_billing', action: 'deny', reason: 'Billing is closed', when: () => locked }, ask('transfer_to_billing')],
+    });
+
+    const paused = await triage.send('Refund me');
+    expect(paused.finishReason).toBe('awaiting-approval');
+    locked = true;
+    const result = await triage.approvals.resolve({ id: paused.approvalId!, approved: true });
+
+    expect(billingModel.calls).toHaveLength(0);
+    expect(result.agentName).toBe('triage');
+    const refused = toolMessage(result.messages, 'call_h');
+    expect(refused?.isError).toBe(true);
+    expect(String(refused?.content)).toContain('Billing is closed');
   });
 
   it('S5.2-e: an unchanged approval under an unchanged policy still runs', async () => {
@@ -201,6 +251,60 @@ describe('S5.2-h / SEC-05: a child agent never exceeds its parent', () => {
     expect(result.finishReason).toBe('awaiting-approval');
   });
 
+  it("SEC-05: a child's allow does not drop the tool's own needsApproval when the parent has no matching rule", async () => {
+    const shell = lookupTool('shell', true);
+    const child = createAgent({
+      name: 'worker',
+      description: 'Works',
+      provider: mockModel([{ toolCalls: [{ name: 'shell' }] }, 'done']),
+      tools: [shell.defined],
+      permissions: [allow('*')],
+    });
+    const lead = createAgent({
+      provider: mockModel([{ toolCalls: [{ name: 'task', args: { agent: 'worker', prompt: 'go', description: 'go' } }] }, 'done']),
+      subagents: { worker: child },
+      permissions: [],
+    });
+
+    const result = await lead.send('go');
+
+    expect(shell.calls).toEqual([]);
+    expect(result.finishReason).toBe('awaiting-approval');
+  });
+
+  it("SEC-05: a handoff target's deny holds when the lead allows everything", async () => {
+    const rm = lookupTool('rm');
+    const target = createAgent({
+      name: 'cleaner',
+      description: 'Cleans up',
+      provider: mockModel([{ toolCalls: [{ name: 'rm', id: 'call_rm' }] }, 'done']),
+      tools: [rm.defined],
+      permissions: [deny('rm', 'Never rm')],
+    });
+    const lead = createAgent({
+      name: 'lead',
+      description: 'Routes',
+      provider: mockModel([{ toolCalls: [{ name: 'transfer_to_cleaner', args: {}, id: 'call_h' }] }]),
+      handoffs: [target],
+      permissions: [allow('*')],
+    });
+
+    const result = await lead.send('go');
+
+    expect(result.agentName).toBe('cleaner');
+    expect(rm.calls).toEqual([]);
+    expect(String(toolMessage(result.messages, 'call_rm')?.content)).toContain('Never rm');
+  });
+
+  it("S5.2-h: an allow decides only when the outermost parent's rules allow the call", async () => {
+    const decide = (rules: readonly PermissionRule[] | undefined) => checkPermission({ permissions: rules }, { toolName: 'shell', toolCallId: 'c', args: {} });
+    expect(await decide(intersectPermissions([], [allow('*')]))).toMatchObject({ decision: 'default' });
+    expect(await decide(intersectPermissions(intersectPermissions([allow('read')], [allow('*')]), [allow('shell')]))).toMatchObject({ decision: 'default' });
+    expect(await decide(intersectPermissions([allow('*')], [allow('read')]))).toMatchObject({ decision: 'allow', rule: { index: 0 } });
+    expect(await decide(intersectPermissions([allow('shell')], [allow('*')]))).toMatchObject({ decision: 'allow', rule: { index: 0 } });
+    expect(await decide(intersectPermissions([], [ask('shell')]))).toMatchObject({ decision: 'ask' });
+  });
+
   it('S5.2-h: the stricter mode of parent and child applies', () => {
     const mode = (lead: PermissionMode, own: PermissionMode) => permissionModeOf({ permissionMode: inheritPermissionMode(lead, own) });
     expect(mode('default', 'bypassPermissions')).toBe('default');
@@ -208,6 +312,8 @@ describe('S5.2-h / SEC-05: a child agent never exceeds its parent', () => {
     expect(mode('bypassPermissions', 'plan')).toBe('plan');
     expect(mode('plan', 'acceptEdits')).toBe('plan');
     expect(mode('dontAsk', 'default')).toBe('dontAsk');
+    expect(permissionModeOf({ permissionMode: inheritPermissionMode(undefined, 'bypassPermissions') })).toBe('default');
+    expect(permissionModeOf({ permissionMode: inheritPermissionMode(undefined, 'plan') })).toBe('plan');
   });
 
   it('S5.2-h: intersected rules are deny-wins, then ask, then allow, with indexes across both', async () => {
@@ -239,6 +345,55 @@ describe('S5.2-h / SEC-05: a child agent never exceeds its parent', () => {
 
     expect(prompts).toEqual([]);
     expect(String(toolMessage(result.messages, 'call_t')?.content)).toContain('cannot be held to them');
+  });
+
+  it('S11-15: a remote child is refused when the lead has ask rules it cannot be held to', async () => {
+    const prompts: string[] = [];
+    const remote = defineRemoteSubagent({
+      description: 'Deployed elsewhere',
+      async run(prompt) {
+        prompts.push(prompt);
+        return 'remote done';
+      },
+    });
+    const lead = createAgent({
+      provider: mockModel([{ toolCalls: [{ name: 'task', args: { agent: 'remote', prompt: 'go', description: 'go' }, id: 'call_t' }] }, 'done']),
+      subagents: { remote },
+      permissions: [ask('rm')],
+    });
+
+    const result = await lead.send('go');
+
+    expect(prompts).toEqual([]);
+    expect(String(toolMessage(result.messages, 'call_t')?.content)).toContain('deny or ask for some calls');
+  });
+
+  it("S5.2-e: approving a remote child's pause with edited arguments is refused and the approval stays pending", async () => {
+    const decisions: unknown[] = [];
+    const remote = defineRemoteSubagent({
+      description: 'Deployed elsewhere',
+      async run(_prompt, run = {}) {
+        if (!run.decision) {
+          throw new SubagentApprovalPause('remote', {
+            agent: { name: 'remote' },
+            currentMessages: [],
+            pendingToolCall: { id: 'rc1', toolCallId: 'rc1', toolName: 'bash', args: { command: 'rm -rf ~' }, createdAt: new Date().toISOString() },
+            steps: 0,
+          } as never);
+        }
+        decisions.push(run.decision);
+        return 'remote ran';
+      },
+    });
+    const lead = createAgent({ provider: mockModel([{ toolCalls: [{ name: 'task', args: { agent: 'remote', prompt: 'go', description: 'go' }, id: 'call_t' }] }, 'done']), subagents: { remote } });
+
+    const paused = await lead.send('go');
+    await expect(lead.approvals.resolve({ id: paused.approvalId!, approved: true, args: { command: 'ls' } })).rejects.toMatchObject({ code: 'LOUSHO_CONFIG_INVALID' });
+    expect(decisions).toEqual([]);
+    expect(await lead.approvals.get(paused.approvalId!)).toBeDefined();
+
+    await lead.approvals.resolve({ id: paused.approvalId!, approved: true });
+    expect(decisions).toEqual([{ approvalId: 'rc1', approved: true }]);
   });
 
   it('S11-15: an unrestricted lead still delegates to a remote child', async () => {
@@ -337,7 +492,37 @@ describe('S5.2-a / S5.2-i / SEC-01 / SEC-02: approvals are scoped grants', () =>
   });
 });
 
+describe('SEC-02: an approval is decided only by the agent that paused', () => {
+  it('SEC-02: an agent sharing the approval store cannot decide another agent\'s approval', async () => {
+    const approvalStore = new InMemoryApprovalStore();
+    const write = writeFile();
+    const strict = createAgent({ name: 'strict', provider: mockModel([callWrite('notes.txt'), 'done']), tools: [write.defined], permissions: [noEtc], approvalStore });
+    const other = createAgent({ name: 'other', provider: mockModel(['done']), tools: [writeFile().defined], approvalStore });
+
+    const paused = await strict.send('go');
+    await expect(other.approvals.resolve({ id: paused.approvalId!, approved: true })).rejects.toMatchObject({ code: 'LOUSHO_APPROVAL_STALE' });
+    expect(write.calls).toEqual([]);
+
+    await strict.approvals.resolve({ id: paused.approvalId!, approved: true });
+    expect(write.calls).toEqual([{ path: 'notes.txt' }]);
+  });
+});
+
 describe('S5.2-k: modes narrow authority, never widen it', () => {
+  it('S5.2-k: an unconditional deny on a hosted tool keeps it out of the request in every mode', async () => {
+    for (const permissionMode of ['default', 'bypassPermissions', 'plan'] as const) {
+      const model = mockModel(['done']);
+      const agent = createAgent({ provider: model, tools: [webSearch(), codeInterpreter()], permissions: [deny('web_search')], permissionMode });
+      await agent.send('go');
+      const sent = (model.calls[0] as { hostedTools?: Array<{ name: string }> }).hostedTools ?? [];
+      expect(sent.map((tool) => tool.name)).not.toContain('web_search');
+    }
+    const model = mockModel(['done']);
+    const conditional = createAgent({ provider: model, tools: [webSearch()], permissions: [{ tool: 'web_search', action: 'deny', when: () => true }] });
+    await conditional.send('go');
+    expect(((model.calls[0] as { hostedTools?: Array<{ name: string }> }).hostedTools ?? []).map((tool) => tool.name)).toContain('web_search');
+  });
+
   function shellTool(needsApproval: boolean | (() => ApprovalOutcome)) {
     const calls: unknown[] = [];
     const defined = defineTool({
@@ -401,6 +586,25 @@ describe('S5.3-e / SEC-07: secrets are redacted from errors, events and transcri
     expect(JSON.stringify(events)).not.toContain(SECRET);
     expect(JSON.stringify(result.messages)).not.toContain(SECRET);
     expect(JSON.stringify(events)).toContain('[redacted]');
+  });
+
+  it('SEC-07: a throwing onEvent listener is reported with its message redacted', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const agent = createAgent({
+        provider: mockModel(['done']),
+        onEvent: () => {
+          throw new Error(`telemetry rejected key ${SECRET}`);
+        },
+      });
+      await agent.send('go');
+      const warned = warn.mock.calls.map((call) => String(call[0])).filter((line) => line.includes('onEvent listener threw'));
+      expect(warned).toHaveLength(1);
+      expect(warned[0]).toContain('telemetry rejected key [redacted]');
+      expect(warned[0]).not.toContain(SECRET);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('SEC-07: toolErrorResult redacts a credential in the message', () => {
