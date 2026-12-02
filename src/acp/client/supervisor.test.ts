@@ -108,6 +108,15 @@ describe('StderrCapture', () => {
     expect(capture.text().endsWith('next')).toBe(true);
   });
 
+  it('redacts a three-token AWS secret split at the overflow boundary', () => {
+    const lines: string[] = [];
+    const capture = new StderrCapture(100, (line) => lines.push(line));
+    capture.push(`${'x'.repeat(40)} aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY nex`);
+    capture.push('t\n');
+    const all = `${capture.text()}\n${lines.join('\n')}`;
+    expect(all).not.toContain('wJalrXUtnFEMI');
+  });
+
   it('drops an overlong token whose tail arrives after the overflow boundary', () => {
     const lines: string[] = [];
     const capture = new StderrCapture(40, (line) => lines.push(line));

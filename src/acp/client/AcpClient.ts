@@ -223,7 +223,7 @@ export class AcpClient {
     const response = await this.call(method, { cwd: params.cwd, mcpServers: params.mcpServers ?? [] }, this.definition.requestTimeoutMs);
     const remoteId: unknown = (response as Partial<NewSessionResponse> | null)?.sessionId;
     if (typeof remoteId !== 'string' || !remoteId) throw this.error('protocol_error', `ACP agent '${this.agentId}' answered ${method} without a session id.`, method);
-    if (this.byRemote.has(remoteId)) throw this.error('protocol_error', `ACP agent '${this.agentId}' answered ${method} with the already open session '${remoteId}'.`, method);
+    if (this.byRemote.has(remoteId)) throw this.error('protocol_error', `ACP agent '${this.agentId}' answered ${method} with an already open session id.`, method);
     return this.attach(this.register(remoteId));
   }
 

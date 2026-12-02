@@ -2,7 +2,7 @@ import type * as Sdk from '@agentclientprotocol/sdk';
 import { describe, expect, it } from 'vitest';
 import type * as Local from './protocol';
 
-type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 
 const same: {
   contentBlock: Same<Local.ContentBlock, Sdk.ContentBlock>;

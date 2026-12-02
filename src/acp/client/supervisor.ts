@@ -137,7 +137,15 @@ export class StderrCapture {
       if (partial.length - before > keep) break;
       cut = before;
     }
-    this.partial = partial.slice(cut);
+    const tail = partial.slice(cut);
+    const whole = this.redact(partial);
+    if (!whole.endsWith(tail)) {
+      this.skipping = true;
+      this.partial = '';
+      this.add(`${whole}${TRUNCATED}`);
+      return;
+    }
+    this.partial = tail;
     this.add(this.redact(partial.slice(0, cut)));
   }
 

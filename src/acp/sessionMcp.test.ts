@@ -127,7 +127,7 @@ describe('MCP-02 trust gate', () => {
     expect(error.code).toBe(-32602);
   });
 
-  test.each(['JAVA_TOOL_OPTIONS', 'BASH_FUNC_ls%%', 'PYTHONHOME'])('client env cannot set %s', async (name) => {
+  test.each(['JAVA_TOOL_OPTIONS', 'BASH_FUNC_ls%%', 'PYTHONHOME', 'A-B', 'a.b'])('client env cannot set %s', async (name) => {
     const error = await rpcError(() => parseSessionMcpServers([stdioServer('x', [{ name, value: 'x' }])], { stdio: true }));
     expect(error.code).toBe(-32602);
   });
