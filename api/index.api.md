@@ -4,12 +4,25 @@
 
 ```ts
 
+import { AgentCapabilities } from '@agentclientprotocol/sdk';
+import { AuthMethod } from '@agentclientprotocol/sdk';
+import { ContentBlock } from '@agentclientprotocol/sdk';
 import * as http from 'node:http';
+import { Implementation } from '@agentclientprotocol/sdk';
 import { IncomingMessage } from 'node:http';
 import { KeyObject } from 'node:crypto';
 import { LanguageModel } from 'ai';
+import { McpServer } from '@agentclientprotocol/sdk';
 import * as net from 'node:net';
+import { PermissionOption } from '@agentclientprotocol/sdk';
+import { PermissionOptionKind } from '@agentclientprotocol/sdk';
+import { PlanEntry } from '@agentclientprotocol/sdk';
+import { RequestPermissionOutcome } from '@agentclientprotocol/sdk';
+import { SessionUpdate } from '@agentclientprotocol/sdk';
+import { StopReason } from '@agentclientprotocol/sdk';
 import { Tool } from 'ai';
+import { ToolCall as ToolCall_2 } from '@agentclientprotocol/sdk';
+import { ToolCallUpdate } from '@agentclientprotocol/sdk';
 import { ZodError } from 'zod';
 import { ZodTypeAny } from 'zod';
 
@@ -26,10 +39,149 @@ interface AbortListenerSpec {
 }
 
 // @public
+export type AcpAgentDefinition = {
+    id: string;
+    command: string;
+    args: string[];
+    env?: Record<string, string>;
+    cwd?: string;
+    startupTimeoutMs: number;
+    requestTimeoutMs: number;
+    shutdownTimeoutMs: number;
+    turnTimeoutMs?: number;
+};
+
+// @public
 export interface AcpAgentFactory {
     factory: AgentFactory;
     mcp?: SessionMcpPolicy;
 }
+
+// @public
+export class AcpClient {
+    get agentCapabilities(): AgentCapabilities;
+    get agentId(): string;
+    get agentInfo(): Implementation | undefined;
+    get authMethods(): AuthMethod[];
+    close(): Promise<void>;
+    events(options?: AcpClientEventsOptions): AsyncIterableIterator<AcpClientEvent>;
+    loadSession(params: {
+        remoteSessionId: string;
+        cwd: string;
+        mcpServers?: McpServer[];
+    }): Promise<AcpRemoteSession>;
+    newSession(params: {
+        cwd: string;
+        mcpServers?: McpServer[];
+    }): Promise<AcpRemoteSession>;
+    get pid(): number | undefined;
+    get protocolVersion(): number;
+    static start(definition: AcpAgentDefinition, options?: AcpClientOptions): Promise<AcpClient>;
+    get state(): 'ready' | 'closing' | 'closed';
+    stderr(): string;
+    subscribe(listener: (event: AcpClientEvent) => void): () => void;
+}
+
+// @public
+export class AcpClientError extends Error {
+    constructor(code: AcpClientErrorCode, message: string, details?: Partial<Pick<AcpClientError, 'agentId' | 'method' | 'exitCode' | 'signal' | 'rpcCode' | 'stderr' | 'cause'>>);
+    readonly agentId?: string;
+    readonly code: AcpClientErrorCode;
+    readonly exitCode?: number | null;
+    readonly method?: string;
+    readonly rpcCode?: number;
+    readonly signal?: string | null;
+    readonly stderr?: string;
+}
+
+// @public
+export type AcpClientErrorCode = 'invalid_definition' | 'spawn_failed' | 'startup_timeout' | 'request_timeout' | 'unsupported_protocol' | 'unsupported' | 'busy' | 'remote_error' | 'process_exited' | 'frame_too_large' | 'protocol_error' | 'closed' | 'event_queue_overflow';
+
+// @public
+export type AcpClientEvent = {
+    sessionId: string | undefined;
+    remoteSessionId: string;
+} & ({
+    type: 'message';
+    role: 'agent' | 'user' | 'thought';
+    content: ContentBlock;
+    messageId?: string | null;
+} | {
+    type: 'tool_call';
+    toolCall: ToolCall_2;
+} | {
+    type: 'tool_call_update';
+    toolCall: ToolCallUpdate;
+} | {
+    type: 'plan';
+    entries: PlanEntry[];
+} | {
+    type: 'permission';
+    toolCallId: string;
+    outcome: RequestPermissionOutcome;
+} | {
+    type: 'stop';
+    stopReason: StopReason;
+} | {
+    type: 'update';
+    update: SessionUpdate;
+});
+
+// @public
+export type AcpClientEventsOptions = {
+    sessionId?: string;
+    maxQueued?: number;
+};
+
+// @public
+export type AcpClientOptions = {
+    approver?: AcpPermissionApprover;
+    clientInfo?: Implementation;
+    onStderr?: (line: string) => void;
+    limits?: {
+        maxFrameBytes?: number;
+        maxStderrChars?: number;
+        maxPendingPermissions?: number;
+    };
+};
+
+// @public
+export type AcpPermissionApprover = (request: AcpPermissionRequest, signal: AbortSignal) => AcpPermissionDecision | undefined | Promise<AcpPermissionDecision | undefined>;
+
+// @public
+export type AcpPermissionDecision = {
+    optionId: string;
+} | {
+    kind: PermissionOptionKind;
+} | {
+    outcome: 'cancelled';
+};
+
+// @public
+export type AcpPermissionRequest = {
+    agentId: string;
+    sessionId: string;
+    remoteSessionId: string;
+    toolCall: ToolCallUpdate;
+    options: PermissionOption[];
+};
+
+// @public
+export type AcpPromptResult = {
+    stopReason: StopReason;
+    sessionId: string;
+    remoteSessionId: string;
+};
+
+// @public
+export type AcpRemoteSession = {
+    readonly id: string;
+    readonly remoteSessionId: string;
+    prompt(prompt: string | ContentBlock[], options?: {
+        signal?: AbortSignal;
+    }): Promise<AcpPromptResult>;
+    cancel(): Promise<void>;
+};
 
 // @public
 export const AGENT_EVENT_SCHEMA_VERSION: 1;
