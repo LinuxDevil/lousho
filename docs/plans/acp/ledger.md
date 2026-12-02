@@ -166,3 +166,8 @@ Status: exists / partial / missing / conflict. Source: Phase 0 audit (2026-12-02
 | C12-06 | mode/config persisted + exposed | partial | AgentSession.ts:607-618 | cap restored mode at policy ceiling |
 
 Conflicts: C1 compaction overwrites history (→ separate event log); C2 per-run seq (→ session sequence in envelope); C3 owner in memory (→ persist owner); C4 mode not saved (→ persist, cap on restore); C5 KV no CAS (→ gate capability by backend).
+
+## Phase 1b follow-ups
+
+- **Defect, owned by Phase 2A (permissions):** a rejected or cancelled permission emits `tool_call_update failed "Cancelled."` from `permit`, then `streamResolve({approved:false})` re-emits `in_progress` and `failed "Tool execution was rejected by the reviewer"` for the same call. Status goes backwards and the cancel reason is overwritten. Fix: one terminal update per tool call.
+- Approval requests (`session/request_permission`) do not carry the turn id in `_meta` yet.

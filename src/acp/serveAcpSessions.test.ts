@@ -18,9 +18,11 @@ interface Message {
     sessionId: string;
     update: { sessionUpdate: string; status?: string; content: { text: string } };
     toolCall: { rawInput: { note: string } };
+    runId?: string;
+    _meta?: Record<string, unknown>;
   };
   result: { sessionId: string; stopReason?: string };
-  error?: unknown;
+  error?: { code: number; message: string };
 }
 
 function connect(source: Parameters<typeof serveAcp>[0], options: Partial<ServeAcpOptions> = {}) {
@@ -280,6 +282,214 @@ test('shared mode keeps one session\'s approval decisions out of another session
     expect(asked.map((m) => [m.params.sessionId, m.params.toolCall.rawInput.note])).toEqual([[first, 'from-a'], [second, 'from-b']]);
     expect(ran).toEqual(['from-a']);
     expect(await agent.approvals.list()).toEqual([]);
+  } finally {
+    await client.end();
+    await agent.close();
+  }
+});
+
+const updatesOf = (received: Message[], sessionId: string) => received.filter((m) => m.method === 'session/update' && m.params.sessionId === sessionId);
+const turnIdOf = (message: Message) => message.params._meta?.['lousho.com/turnId'];
+const choose = (client: ReturnType<typeof connect>, message: Message, optionId: string) =>
+  client.send({ id: message.id, result: { outcome: { outcome: 'selected', optionId } } });
+const noteAgent = (ran: string[], tail: MockTurn[] = []) => (context: AgentSessionContext) => createAgent({
+  provider: mockModel([{ toolCalls: [{ name: 'write_note', args: { note: context.workspace.cwd } }] }, `done in ${context.workspace.cwd}`, ...tail]),
+  tools: [approvalTool(ran)],
+});
+
+test('SES-01 interleaved prompts on two sessions keep cwd, approvals, updates and turn ids apart', async () => {
+  const ran: string[] = [];
+  const client = connect({ factory: noteAgent(ran) });
+  const asked: Message[] = [];
+  client.onRequest((message) => asked.push(message));
+  try {
+    const a = (await client.call('session/new', { cwd: roots[0], mcpServers: [] })).result.sessionId;
+    const b = (await client.call('session/new', { cwd: roots[1], mcpServers: [] })).result.sessionId;
+    const turnA = client.call('session/prompt', prompt(a, 'note'));
+    const turnB = client.call('session/prompt', prompt(b, 'note'));
+    await vi.waitFor(() => expect(asked).toHaveLength(2));
+    const askedBy = (sessionId: string) => asked.find((m) => m.params.sessionId === sessionId)!;
+    expect(askedBy(a).params.toolCall.rawInput.note).toBe(roots[0]);
+    expect(askedBy(b).params.toolCall.rawInput.note).toBe(roots[1]);
+    choose(client, askedBy(b), 'allow');
+    expect((await turnB).result).toEqual({ stopReason: 'end_turn' });
+    choose(client, askedBy(a), 'reject');
+    expect((await turnA).result).toEqual({ stopReason: 'end_turn' });
+    expect(ran).toEqual([roots[1]]);
+    expect(chunks(client.received, a)).toBe(`done in ${roots[0]}`);
+    expect(chunks(client.received, b)).toBe(`done in ${roots[1]}`);
+    const idsA = new Set(updatesOf(client.received, a).map(turnIdOf));
+    const idsB = new Set(updatesOf(client.received, b).map(turnIdOf));
+    expect(idsA.size).toBe(1);
+    expect(idsB.size).toBe(1);
+    expect([...idsA][0]).not.toBe([...idsB][0]);
+  } finally {
+    await client.end();
+  }
+});
+
+test('ACP-05 session/cancel ends only that session\'s turn as cancelled and settles its pending permission', async () => {
+  const ran: string[] = [];
+  const client = connect({ factory: noteAgent(ran, ['again']) });
+  const asked: Message[] = [];
+  client.onRequest((message) => asked.push(message));
+  try {
+    const a = (await client.call('session/new', { cwd: roots[0], mcpServers: [] })).result.sessionId;
+    const b = (await client.call('session/new', { cwd: roots[1], mcpServers: [] })).result.sessionId;
+    const turnA = client.call('session/prompt', prompt(a, 'note'));
+    const turnB = client.call('session/prompt', prompt(b, 'note'));
+    await vi.waitFor(() => expect(asked).toHaveLength(2));
+    client.send({ method: 'session/cancel', params: { sessionId: a } });
+    expect((await turnA).result).toEqual({ stopReason: 'cancelled' });
+    const toolUpdatesA = updatesOf(client.received, a).filter((m) => m.params.update.sessionUpdate === 'tool_call_update').map((m) => m.params.update);
+    expect(toolUpdatesA.some((update) => update.status === 'completed')).toBe(false);
+    expect(toolUpdatesA.find((update) => update.status === 'failed')).toMatchObject({ content: [{ type: 'content', content: { type: 'text', text: 'Cancelled.' } }] });
+    const askedBy = (sessionId: string) => asked.find((m) => m.params.sessionId === sessionId)!;
+    choose(client, askedBy(a), 'allow');
+    choose(client, askedBy(b), 'allow');
+    expect((await turnB).result).toEqual({ stopReason: 'end_turn' });
+    expect(ran).toEqual([roots[1]]);
+    const outcomes = client.received.filter((m) => m.method === '_lousho.com/task_outcome');
+    expect(outcomes.map((m) => [m.params.sessionId, (m.params as unknown as { status: string }).status])).toEqual([[a, 'cancelled'], [b, 'unverified']]);
+    const again = await client.call('session/prompt', prompt(a, 'again'));
+    expect(again.error ?? again.result).toEqual({ stopReason: 'end_turn' });
+    expect(asked).toHaveLength(2);
+  } finally {
+    await client.end();
+  }
+});
+
+test('R-09 a second prompt while one is running is refused and the first one finishes', async () => {
+  const ran: string[] = [];
+  const client = connect({ factory: noteAgent(ran, ['again']) });
+  const asked: Message[] = [];
+  client.onRequest((message) => asked.push(message));
+  try {
+    const a = (await client.call('session/new', { cwd: roots[0], mcpServers: [] })).result.sessionId;
+    const first = client.call('session/prompt', prompt(a, 'note'));
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    const second = await client.call('session/prompt', prompt(a, 'again'));
+    expect(second.error).toMatchObject({ code: -32600, message: expect.stringContaining('already running') });
+    choose(client, asked[0]!, 'allow');
+    expect((await first).result).toEqual({ stopReason: 'end_turn' });
+    expect((await client.call('session/prompt', prompt(a, 'again'))).result).toEqual({ stopReason: 'end_turn' });
+    expect(ran).toEqual([roots[0]]);
+  } finally {
+    await client.end();
+  }
+});
+
+test('T-05 EOF with an active turn and a pending permission cancels the turn, releases the agent and resolves serve', async () => {
+  const ran: string[] = [];
+  const contexts: AgentSessionContext[] = [];
+  const closes: Array<{ mock: { calls: unknown[] } }> = [];
+  const build = noteAgent(ran);
+  const client = connect({
+    factory: (context) => {
+      contexts.push(context);
+      const agent = build(context);
+      const close = vi.fn(agent.close);
+      agent.close = close;
+      closes.push(close);
+      return agent;
+    },
+  });
+  const asked: Message[] = [];
+  client.onRequest((message) => asked.push(message));
+  const a = (await client.call('session/new', { cwd: roots[0], mcpServers: [] })).result.sessionId;
+  const turn = client.call('session/prompt', prompt(a, 'note'));
+  await vi.waitFor(() => expect(asked).toHaveLength(1));
+  await client.end();
+  expect((await turn).result).toEqual({ stopReason: 'cancelled' });
+  expect(contexts[0]!.lifetimeSignal.aborted).toBe(true);
+  expect(closes.map((close) => close.mock.calls.length)).toEqual([1]);
+  expect(ran).toEqual([]);
+  await client.end();
+  expect(closes.map((close) => close.mock.calls.length)).toEqual([1]);
+});
+
+test('SES-02 a session/new racing close is rolled back and a prompt racing close settles', async () => {
+  const contexts: AgentSessionContext[] = [];
+  const closes: Array<{ mock: { calls: unknown[] } }> = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const ran: string[] = [];
+  const build = noteAgent(ran);
+  const client = connect({
+    factory: (context) => {
+      contexts.push(context);
+      const agent = build(context);
+      const close = vi.fn(agent.close);
+      agent.close = close;
+      closes.push(close);
+      if (contexts.length === 2) {
+        const ready = agent.ready;
+        agent.ready = async () => { await gate; await ready(); };
+      }
+      return agent;
+    },
+  });
+  const a = (await client.call('session/new', { cwd: roots[0], mcpServers: [] })).result.sessionId;
+  const late = client.call('session/new', { cwd: roots[1], mcpServers: [] });
+  await vi.waitFor(() => expect(contexts).toHaveLength(2));
+  const turn = client.call('session/prompt', prompt(a, 'note'));
+  const ending = client.end();
+  await vi.waitFor(() => expect(contexts[0]!.lifetimeSignal.aborted).toBe(true));
+  release();
+  await ending;
+  expect((await late).error).toMatchObject({ code: -32603, message: expect.stringContaining('closing') });
+  const settled = await turn;
+  expect(settled.error ?? settled.result).toEqual({ stopReason: 'cancelled' });
+  expect(contexts.map((c) => c.lifetimeSignal.aborted)).toEqual([true, true]);
+  expect(closes.map((close) => close.mock.calls.length)).toEqual([1, 1]);
+  expect(ran).toEqual([]);
+});
+
+test('T-05 EOF while a session/new is still building aborts its lifetime signal and resolves serve', async () => {
+  let started!: () => void;
+  const building = new Promise<void>((resolve) => (started = resolve));
+  const client = connect({
+    factory: (context) => new Promise<SimpleAgent>((_, reject) => {
+      context.lifetimeSignal.addEventListener('abort', () => reject(new Error('aborted while building')));
+      started();
+    }),
+  });
+  const late = client.call('session/new', { cwd: roots[0], mcpServers: [] });
+  await building;
+  await client.end();
+  expect((await late).error).toBeDefined();
+});
+
+test('R-11 every update of a turn carries the same turn id, its task outcome run id, and turns differ', async () => {
+  const ran: string[] = [];
+  const agent = createAgent({
+    provider: mockModel([{ toolCalls: [{ name: 'write_note', args: { note: 'one' } }] }, 'first', 'second']),
+    tools: [approvalTool(ran)],
+  });
+  const client = connect(agent);
+  client.onRequest((message) => choose(client, message, 'allow'));
+  try {
+    const a = (await client.call('session/new')).result.sessionId;
+    const turnIds: unknown[] = [];
+    for (const value of ['note', 'again']) {
+      const before = client.received.length;
+      expect((await client.call('session/prompt', prompt(a, value))).result).toEqual({ stopReason: 'end_turn' });
+      const slice = client.received.slice(before);
+      const updates = updatesOf(slice, a);
+      expect(updates.length).toBeGreaterThan(0);
+      const ids = new Set(updates.map(turnIdOf));
+      expect(ids.size).toBe(1);
+      const [id] = [...ids];
+      expect(id).toEqual(expect.any(String));
+      expect(slice.find((m) => m.method === '_lousho.com/task_outcome')?.params.runId).toBe(id);
+      expect(updates.every((m) => Object.keys(m.params).sort().join() === '_meta,sessionId,update')).toBe(true);
+      turnIds.push(id);
+    }
+    expect(updatesOf(client.received, a).map((m) => m.params.update.sessionUpdate)).toEqual(
+      expect.arrayContaining(['tool_call', 'tool_call_update', 'agent_message_chunk'])
+    );
+    expect(turnIds[0]).not.toBe(turnIds[1]);
+    expect(ran).toEqual(['one']);
   } finally {
     await client.end();
     await agent.close();

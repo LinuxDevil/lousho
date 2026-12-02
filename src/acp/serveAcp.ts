@@ -14,7 +14,9 @@ import type { AgentStore } from '../storage/agentStore';
 import { newId } from '../utils/id';
 import { verifyWorkspace, type VerifyWorkspaceOptions, type WorkspaceVerificationReport } from '../execution/verifyWorkspace';
 import { SDKError } from '../execution/errors';
-import { OwnedResources, type AcpAgentFactory, type AgentSessionContext } from './sessionContext';
+import type { AcpAgentFactory, AgentSessionContext } from './sessionContext';
+import { RpcError, type Json } from './rpcError';
+import { cancelTurn, closeSession, endTurn, openSession, startTurn, type SessionLifecycle } from './sessionLifecycle';
 
 type AcpVerification = Omit<VerifyWorkspaceOptions, 'signal' | 'repair' | 'onCheck'>;
 
@@ -31,7 +33,6 @@ export interface ServeAcpOptions {
     | ((context: AgentSessionContext) => Omit<VerifyWorkspaceOptions, 'signal' | 'repair' | 'onCheck'>);
 }
 
-type Json = Record<string, unknown>;
 type Id = string | number | null;
 interface RpcMessage {
   id?: Id;
@@ -40,14 +41,11 @@ interface RpcMessage {
   result?: Json;
   error?: unknown;
 }
-interface AcpSession {
+interface AcpSession extends SessionLifecycle {
   sdk: AgentSession;
   agent: SimpleAgent;
   verification?: AcpVerification;
-  lifetime: AbortController;
-  resources: OwnedResources;
   approvals: Set<string>;
-  abort?: AbortController;
   /** An `ask_question` the previous turn ended on: the next prompt answers it. */
   question?: string;
 }
@@ -57,16 +55,6 @@ interface Outcome {
   paused?: Paused[];
   error?: string;
   question?: { id: string; text: string; choices: readonly string[] };
-}
-
-class RpcError extends Error {
-  constructor(
-    readonly code: number,
-    message: string,
-    readonly data?: Json
-  ) {
-    super(message);
-  }
 }
 
 const STOP_REASONS: Record<string, string> = {
@@ -137,6 +125,7 @@ function sharedRoot(agent: SimpleAgent, verification: ServeAcpOptions['verificat
 /** One ACP connection: its sessions, the requests it is waiting on and the replies still being worked out. */
 class AcpConnection {
   private readonly sessions = new Map<string, AcpSession>();
+  private readonly constructing = new Set<SessionLifecycle>();
   private readonly waiting = new Map<string, (message: RpcMessage) => void>();
   private readonly inFlight = new Set<Promise<unknown>>();
   private nextRequest = 0;
@@ -152,7 +141,10 @@ class AcpConnection {
     'session/prompt': (params) => this.prompt(params),
   };
   private readonly notifications: Record<string, (params: Json) => void> = {
-    'session/cancel': (params) => this.sessions.get(String(params.sessionId))?.abort?.abort(),
+    'session/cancel': (params) => {
+      const session = this.sessions.get(String(params.sessionId));
+      if (session) cancelTurn(session);
+    },
   };
 
   constructor(
@@ -167,15 +159,20 @@ class AcpConnection {
 
   /** Sends a `session/update` notification. */
   private update(sessionId: string, payload: Json): void {
-    this.send({ method: 'session/update', params: { sessionId, update: payload } });
+    const turnId = this.sessions.get(sessionId)?.turn?.id;
+    this.send({ method: 'session/update', params: { sessionId, update: payload, ...(turnId && { _meta: { 'lousho.com/turnId': turnId } }) } });
   }
 
   /** Sends a request to the client; an abort settles it as `cancelled`. */
   private request(method: string, params: Json, signal: AbortSignal): Promise<RpcMessage> {
     const id = `lousho-${this.nextRequest++}`;
     return new Promise((resolve) => {
-      const settle = (message: RpcMessage) => (this.waiting.delete(id), resolve(message));
       const cancelled = () => settle({ result: { outcome: { outcome: 'cancelled' } } });
+      const settle = (message: RpcMessage) => {
+        signal.removeEventListener('abort', cancelled);
+        this.waiting.delete(id);
+        resolve(message);
+      };
       if (signal.aborted) return cancelled();
       signal.addEventListener('abort', cancelled, { once: true });
       this.waiting.set(id, settle);
@@ -212,32 +209,31 @@ class AcpConnection {
   private async newSession(params: Json): Promise<Json> {
     const cwd = this.workspaceOf(params);
     const sessionId = `acp-${newId()}`;
-    const lifetime = new AbortController();
-    const resources = new OwnedResources();
-    const context: AgentSessionContext = { sessionId, workspace: { cwd, allowedRoots: [cwd] }, lifetimeSignal: lifetime.signal };
+    const lifecycle = openSession();
+    this.constructing.add(lifecycle);
+    const context: AgentSessionContext = { sessionId, workspace: { cwd, allowedRoots: [cwd] }, lifetimeSignal: lifecycle.lifetime.signal };
     try {
       const agent = isFactory(this.source) ? await this.source.factory(context) : this.source;
       if (isFactory(this.source)) {
-        resources.add(() => agent.close());
+        lifecycle.resources.add(() => agent.close());
         await agent.ready();
       }
       const { store, verification } = this.options;
       const sdk = agent.session(store ? { id: sessionId, store } : { id: sessionId });
-      const session: AcpSession = {
+      const session: AcpSession = Object.assign(lifecycle, {
         sdk,
         agent,
-        lifetime,
-        resources,
-        approvals: new Set(),
+        approvals: new Set<string>(),
         verification: typeof verification === 'function' ? verification(context) : verification,
-      };
+      });
       if (this.closing) throw new RpcError(-32603, 'The ACP connection is closing.');
       this.sessions.set(sessionId, session);
       return { sessionId };
     } catch (error) {
-      lifetime.abort();
-      await resources.dispose();
+      await closeSession(lifecycle, Promise.resolve());
       throw error;
+    } finally {
+      this.constructing.delete(lifecycle);
     }
   }
 
@@ -275,7 +271,7 @@ class AcpConnection {
     }, signal);
     const outcome = reply.result?.outcome as Json | undefined;
     const allowed = outcome?.outcome === 'selected' && outcome.optionId === 'allow';
-    if (!allowed) this.update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: paused.toolCallId, status: 'failed', content: toolOutput('Rejected by the user.') });
+    if (!allowed) this.update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: paused.toolCallId, status: 'failed', content: toolOutput(signal.aborted ? 'Cancelled.' : 'Rejected by the user.') });
     return allowed;
   }
 
@@ -376,9 +372,8 @@ class AcpConnection {
   private async prompt(params: Json): Promise<Json> {
     const [sessionId, session] = this.sessionOf(params);
     const input = promptText(params.prompt);
-    if (session.abort) throw new RpcError(-32600, `Session '${sessionId}' is already running a prompt.`);
-    const controller = (session.abort = new AbortController());
     const runId = newId();
+    const controller = startTurn(sessionId, session, runId);
     const terminal = (status: string, reason?: string) => this.send({
       method: '_lousho.com/task_outcome',
       params: { sessionId, runId, status, ...(reason && { reason }) },
@@ -417,7 +412,7 @@ class AcpConnection {
       terminal('failed', 'run-error');
       throw error;
     } finally {
-      session.abort = undefined;
+      endTurn(session, controller);
     }
   }
 
@@ -463,12 +458,14 @@ class AcpConnection {
   /** The client went away: stop what is running and let it settle. */
   close(): Promise<void> {
     this.closing ??= (async () => {
-      for (const session of this.sessions.values()) session.abort?.abort();
-      await Promise.allSettled([...this.inFlight]);
       const sessions = [...this.sessions.values()].reverse();
+      for (const pending of this.constructing) pending.lifetime.abort(new RpcError(-32603, 'The ACP connection is closing.'));
+      const settled = Promise.allSettled([...this.inFlight]);
+      const closed = sessions.map((session) => closeSession(session, settled));
+      for (const settle of [...this.waiting.values()]) settle({ result: { outcome: { outcome: 'cancelled' } } });
+      await settled;
       this.sessions.clear();
-      for (const session of sessions) session.lifetime.abort();
-      await Promise.all(sessions.map((session) => session.resources.dispose()));
+      await Promise.all(closed);
     })();
     return this.closing;
   }
