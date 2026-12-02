@@ -14,6 +14,7 @@ import type { McpServerSpec, McpStdioServerSpec } from '../../spec/schema';
 import type { NamedToolDescriptor } from '../../types';
 import type { OAuthTokenStore } from '../../oauth/types';
 import { noopLogger, type Logger } from '../../execution/logger';
+import { ConfigurationError } from '../../execution/errors';
 import { SDKError } from '../../utils/sdkError';
 import { brandClass } from '../../utils/brand';
 import { loadOptionalPeer, MissingPeerDependencyError } from '../../providers/optionalPeer';
@@ -55,6 +56,8 @@ export interface ConnectMcpOptions {
    * {@link McpConnections.tools} record (updated in place).
    */
   onToolsChanged?: (tools: Record<string, NamedToolDescriptor>) => void;
+  /** Aborts connecting: a server still starting is stopped and `connectMcp()` rejects. */
+  signal?: AbortSignal;
 }
 
 /** The connected servers returned by {@link connectMcp}. */
@@ -212,7 +215,8 @@ class ServerConnection {
     private readonly server: McpServerSpec,
     private readonly lazy: boolean,
     private readonly logger: Logger,
-    private readonly authProvider?: OAuthClientProvider
+    private readonly authProvider?: OAuthClientProvider,
+    private readonly signal?: AbortSignal
   ) {}
 
   /** What the tool descriptors call through: the current client, reconnected if needed. */
@@ -276,7 +280,8 @@ class ServerConnection {
       if ('command' in this.server) watch = watchStdio(transport, this.server.stderr);
       const timeout = this.server.connectTimeoutMs;
       try {
-        await client.connect(transport, timeout === undefined ? undefined : { timeout });
+        this.signal?.throwIfAborted();
+        await client.connect(transport, { ...(timeout !== undefined && { timeout }), ...(this.signal && { signal: this.signal }) });
       } catch (error) {
         // Stop the process (or session) a failed or timed-out start left behind.
         await client.close().catch(() => undefined);
@@ -354,7 +359,7 @@ export async function connectMcp(
 ): Promise<McpConnections> {
   const { lazy = true, onError = 'throw', logger = noopLogger } = options;
   const connections = Object.entries(servers).map(
-    ([name, server]) => new ServerConnection(name, server, lazy, logger, oauthProvider(name, server, options.tokens))
+    ([name, server]) => new ServerConnection(name, server, lazy, logger, oauthProvider(name, server, options.tokens), options.signal)
   );
   const close = async () => {
     await Promise.all(connections.map((connection) => connection.close()));
@@ -373,10 +378,13 @@ export async function connectMcp(
   const tools: Record<string, NamedToolDescriptor> = {};
   /** The keys of `tools` each server owns, so a re-list replaces only its own. */
   const owned = new Map<ServerConnection, string[]>();
+  const ownerOf = (key: string) => [...owned].find(([, keys]) => keys.includes(key))?.[0].name;
+  const conflicts = (connection: ServerConnection, serverTools: Record<string, NamedToolDescriptor>) =>
+    Object.keys(serverTools).filter((key) => Object.hasOwn(tools, key)).map((key) =>
+      `MCP servers '${ownerOf(key)}' and '${connection.name}' both offer a tool named '${key}'`);
   const add = (connection: ServerConnection, serverTools: Record<string, NamedToolDescriptor>) => {
     const keys: string[] = [];
     for (const [key, tool] of Object.entries(serverTools)) {
-      // Two server names can sanitize to the same prefix (`a.b` and `a_b`); the first server keeps the name.
       if (Object.hasOwn(tools, key)) {
         logger.warn(`connectMcp: MCP server '${connection.name}': skipping tool '${key}', the name is taken by another server`, {
           server: connection.name,
@@ -408,6 +416,11 @@ export async function connectMcp(
   for (const [index, result] of loaded.entries()) {
     if (result.status === 'fulfilled') {
       const connection = connections[index];
+      const clash = conflicts(connection, result.value);
+      if (clash.length > 0) {
+        await close();
+        throw new ConfigurationError(`connectMcp: ${clash.join('; ')}. Rename one of the servers.`, 'mcpServers');
+      }
       loadedConnections.push(connection);
       add(connection, result.value);
       connection.onToolsChanged = () => void relist(connection);
