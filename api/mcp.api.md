@@ -157,6 +157,18 @@ class AgentSession<TObject = unknown> {
 }
 
 // @public
+interface ApprovalBinding {
+    // (undocumented)
+    policyVersion: string;
+    // (undocumented)
+    resource: string;
+    // (undocumented)
+    sessionId?: string;
+    // (undocumented)
+    toolName: string;
+}
+
+// @public
 interface ApprovalCheckContext {
     messages: readonly Message[];
     principal?: Readonly<Principal>;
@@ -173,6 +185,7 @@ interface ApprovalDecision {
     // (undocumented)
     approved: boolean;
     args?: Record<string, unknown>;
+    binding?: Partial<ApprovalBinding>;
     // (undocumented)
     id: string;
     // (undocumented)
@@ -1375,6 +1388,7 @@ interface PendingApproval {
     agentId?: string;
     // (undocumented)
     args: Record<string, unknown>;
+    binding?: ApprovalBinding;
     // (undocumented)
     createdAt: string;
     expiresAt?: string;

@@ -23,7 +23,7 @@ import type { ExecuteOptions, ExecutionResult } from './AgentExecutor';
 import type { ResumeExecuteOptions } from './resume';
 import type { ApprovalStore, ExecutionSnapshot } from './ApprovalGate';
 import type { ToolConcurrency } from './toolBatch';
-import { inheritPermissionMode, type PermissionOptions, type PermissionRule } from './permissions';
+import { inheritPermissionMode, intersectPermissions, type PermissionOptions, type PermissionRule } from './permissions';
 import { inheritGuardrails, type AgentGuardrails } from './ioGuardrails';
 import { HookRegistry, type AgentHook, type HookContext, type SubagentInfo } from './hooks';
 import { markPropagating } from './propagatingToolError';
@@ -46,9 +46,9 @@ export interface SubagentSpec {
   maxSubagentDepth?: number;
   maxSteps?: number;
   toolConcurrency?: ToolConcurrency;
-  /** The sub-agent's own permission rules, checked after the ones it inherits. */
+  /** The sub-agent's own permission rules, intersected with the ones it inherits: a deny of either wins. */
   permissions?: readonly PermissionRule[];
-  /** The sub-agent's own mode, used while the lead's is `'default'`. */
+  /** The sub-agent's own mode; the stricter of it and the lead's applies. */
   permissionMode?: PermissionOptions['permissionMode'];
   /** The sub-agent's own guardrails, run after the ones it inherits. */
   guardrails?: AgentGuardrails;
@@ -221,13 +221,8 @@ function childOptions(
     // The top-level run's limit bounds the whole tree: one level used up here.
     maxSubagentDepth: Math.max(0, subagentBudget(runtime.maxSubagentDepth) - 1),
     maxSteps: spec.maxSteps,
-    // The parent's rules come first, so they win over the sub-agent's own.
-    permissions:
-      runtime.permissions && spec.permissions
-        ? [...runtime.permissions, ...spec.permissions]
-        : (runtime.permissions ?? spec.permissions),
+    permissions: intersectPermissions(runtime.permissions, spec.permissions),
     onPermissionDecision: runtime.onPermissionDecision,
-    // The lead's mode while it is not 'default', else the sub-agent's own; read at each of the child's tool calls.
     permissionMode: inheritPermissionMode(runtime.permissionMode, spec.permissionMode),
     // A paused child (and its own children) resumes under the top-level run's drift mode.
     onAgentDrift: runtime.onAgentDrift,

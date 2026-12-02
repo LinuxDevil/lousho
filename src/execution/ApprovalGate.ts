@@ -63,6 +63,23 @@ export interface PendingApproval {
    * yet. Never saved with the approval.
    */
   sessionId?: string;
+  /** What the approval is bound to; a decision that names another binding is refused as stale. */
+  binding?: ApprovalBinding;
+}
+
+/** The scope an approval binds to: session, tool, canonical resource (tool and arguments hash) and permission policy version. */
+export interface ApprovalBinding {
+  sessionId?: string;
+  toolName: string;
+  resource: string;
+  policyVersion: string;
+}
+
+/** The first field of `expected` that differs from `pending`'s binding (a record saved without one is not checked), or undefined. */
+export function staleApprovalField(pending: Pick<PendingApproval, 'binding'>, expected: Partial<ApprovalBinding> | undefined): keyof ApprovalBinding | undefined {
+  if (!expected || !pending.binding) return undefined;
+  const fields: (keyof ApprovalBinding)[] = ['sessionId', 'toolName', 'resource', 'policyVersion'];
+  return fields.find((field) => expected[field] !== undefined && expected[field] !== pending.binding?.[field]);
 }
 
 /**
@@ -149,6 +166,12 @@ export interface ApprovalDecision {
    * sign-in or a handoff; ignored with `approved: false`.
    */
   args?: Record<string, unknown>;
+  /**
+   * The binding the decider was shown (`pending.binding`). A field that
+   * differs from the pending approval's refuses the decision as stale
+   * (`LOUSHO_APPROVAL_STALE`) and leaves the approval pending.
+   */
+  binding?: Partial<ApprovalBinding>;
 }
 
 /**

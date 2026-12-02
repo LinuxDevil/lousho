@@ -72,6 +72,18 @@ interface AgentStepNode extends NodeRunOptions {
 }
 
 // @public
+interface ApprovalBinding {
+    // (undocumented)
+    policyVersion: string;
+    // (undocumented)
+    resource: string;
+    // (undocumented)
+    sessionId?: string;
+    // (undocumented)
+    toolName: string;
+}
+
+// @public
 interface ApprovalGroupMember {
     decision?: GroupDecision;
     pending: PendingApproval;
@@ -669,6 +681,7 @@ interface PendingApproval {
     agentId?: string;
     // (undocumented)
     args: Record<string, unknown>;
+    binding?: ApprovalBinding;
     // (undocumented)
     createdAt: string;
     expiresAt?: string;

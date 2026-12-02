@@ -208,10 +208,23 @@ export interface AgentUIState {
 export type AgentUIStatus = 'idle' | 'streaming' | 'awaiting-approval' | 'error';
 
 // @public
+interface ApprovalBinding {
+    // (undocumented)
+    policyVersion: string;
+    // (undocumented)
+    resource: string;
+    // (undocumented)
+    sessionId?: string;
+    // (undocumented)
+    toolName: string;
+}
+
+// @public
 interface ApprovalDecision {
     // (undocumented)
     approved: boolean;
     args?: Record<string, unknown>;
+    binding?: Partial<ApprovalBinding>;
     // (undocumented)
     id: string;
     // (undocumented)
@@ -999,6 +1012,7 @@ interface PendingApproval {
     agentId?: string;
     // (undocumented)
     args: Record<string, unknown>;
+    binding?: ApprovalBinding;
     // (undocumented)
     createdAt: string;
     expiresAt?: string;

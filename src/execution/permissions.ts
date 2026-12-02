@@ -15,9 +15,11 @@ import type { ApprovalCheckContext, ApprovalOutcome, ToolDescriptor } from '../t
 import type { HostedTool } from '../tools/hosted';
 import { SDKError } from '../utils/sdkError';
 import { ConfigurationError } from './errors';
-import { ASK_QUESTION_TOOL_NAME } from './ApprovalGate';
+import { ASK_QUESTION_TOOL_NAME, type ApprovalBinding } from './ApprovalGate';
+import { approvalResource } from '../tools/approvalPolicies';
 import type { Principal } from '../auth/types';
 import { closestMatch } from '../utils/closestMatch';
+import { cyrb53 } from '../utils/cyrb53';
 
 export { APPROVAL_TTL_RULE, isApprovalTtl, MAX_APPROVAL_TTL_MS } from './approvalTtl';
 
@@ -288,10 +290,9 @@ export function hostedToolsInMode(hostedTools: readonly HostedTool[] | undefined
 }
 
 /**
- * A sub-agent's mode: the lead's while the lead's is not `'default'`,
- * else the sub-agent's own - except that a sub-agent whose own mode is
- * `'plan'` stays in plan mode whatever the lead's is. A function, so a switch
- * of the lead's mode applies to the sub-agent's next tool call too.
+ * A sub-agent's mode: the stricter of the lead's and its own, so a
+ * sub-agent can narrow the lead's mode but never widen it. A function, so a
+ * switch of the lead's mode applies to the sub-agent's next tool call too.
  */
 export function inheritPermissionMode(
   lead: PermissionOptions['permissionMode'],
@@ -299,11 +300,77 @@ export function inheritPermissionMode(
 ): PermissionOptions['permissionMode'] {
   if (lead === undefined) return own;
   if (own === undefined) return lead;
-  return () => {
-    const mode = permissionModeOf({ permissionMode: lead });
-    const ownMode = permissionModeOf({ permissionMode: own });
-    return mode === 'default' || ownMode === 'plan' ? ownMode : mode;
-  };
+  return () => stricterPermissionMode(permissionModeOf({ permissionMode: lead }), permissionModeOf({ permissionMode: own }));
+}
+
+const MODE_STRICTNESS: Readonly<Record<PermissionMode, number>> = { bypassPermissions: 0, acceptEdits: 1, default: 2, dontAsk: 3, plan: 4 };
+
+/** The stricter of two permission modes: a child or a client setting can narrow a mode, never widen it. */
+export function stricterPermissionMode(a: PermissionMode, b: PermissionMode): PermissionMode {
+  return MODE_STRICTNESS[b] > MODE_STRICTNESS[a] ? b : a;
+}
+
+const permissionLayers = new WeakMap<readonly PermissionRule[], readonly (readonly PermissionRule[])[]>();
+
+function layersOf(rules: readonly PermissionRule[]): readonly (readonly PermissionRule[])[] {
+  return permissionLayers.get(rules) ?? [rules];
+}
+
+/**
+ * A child's rules under its parent's: the rules of both, in order (an audit `rule.index` counts across both),
+ * decided as an intersection - a `deny` of either wins, then an `ask` of either, then an `allow`.
+ */
+export function intersectPermissions(
+  parent: readonly PermissionRule[] | undefined,
+  own: readonly PermissionRule[] | undefined
+): readonly PermissionRule[] | undefined {
+  if (!parent || !own) return parent ?? own;
+  const combined = [...parent, ...own];
+  permissionLayers.set(combined, [...layersOf(parent), ...layersOf(own)]);
+  return combined;
+}
+
+/** Whether `rules` hold a hard restriction (a `deny` rule) that an unbounded remote agent could not be held to. */
+export function hasHardRestriction(rules: readonly PermissionRule[] | undefined): boolean {
+  return (rules ?? []).some((rule) => rule.action === 'deny');
+}
+
+/** A fingerprint of permission rules, recorded with each approval and remembered grant so a policy change makes them stale. */
+export function permissionPolicyVersion(rules: readonly PermissionRule[] | undefined): string {
+  const matcherKey = (matcher: PermissionToolMatcher): unknown =>
+    typeof matcher === 'string' ? matcher : matcher instanceof RegExp ? String(matcher) : matcher.map(matcherKey);
+  const layers = rules ? layersOf(rules) : [];
+  return cyrb53(
+    JSON.stringify(
+      layers.map((layer) => layer.map((rule) => [matcherKey(rule.tool), rule.action, rule.reason ?? null, rule.ttlMs ?? null, rule.when ? String(rule.when) : null]))
+    )
+  );
+}
+
+/** The binding a pause records for a call of `toolName` with `args`, under the run's session and rules. */
+export function approvalBinding(
+  runtime: Pick<ExecuteOptions, 'permissions' | 'sessionId' | 'contextSessionId'>,
+  toolName: string,
+  args: Record<string, unknown>
+): ApprovalBinding {
+  const sessionId = runtime.contextSessionId ?? runtime.sessionId;
+  return { ...(sessionId !== undefined && { sessionId }), toolName, resource: approvalResource(toolName, args), policyVersion: permissionPolicyVersion(runtime.permissions) };
+}
+
+/** The run-options key a remote sub-agent bounded by {@link boundByLeadPermissions} reads the lead's rules from. */
+export const LEAD_PERMISSIONS = Symbol('lousho.leadPermissions');
+
+const boundedRemotes = new WeakSet<object>();
+
+/** Marks a remote sub-agent that applies the lead's rules (its run options' {@link LEAD_PERMISSIONS}) to its own calls. */
+export function boundByLeadPermissions<T extends object>(agent: T): T {
+  boundedRemotes.add(agent);
+  return agent;
+}
+
+/** Whether `agent` was marked by {@link boundByLeadPermissions}. */
+export function isBoundByLeadPermissions(agent: object): boolean {
+  return boundedRemotes.has(agent);
 }
 
 /** A rule that runs the matching tools without approval. */
@@ -406,6 +473,30 @@ async function firstMatch(
   return -1;
 }
 
+const ACTION_PRECEDENCE: readonly PermissionAction[] = ['deny', 'ask', 'allow'];
+
+/** Index of the rule that decides the call: the first match, or across intersected layers the strictest layer's match. */
+async function decidingMatch(
+  rules: readonly PermissionRule[],
+  args: Record<string, unknown>,
+  ctx: PermissionContext
+): Promise<number> {
+  const layers = permissionLayers.get(rules);
+  if (!layers) return firstMatch(rules, args, ctx);
+  const matches: number[] = [];
+  let offset = 0;
+  for (const layer of layers) {
+    const index = await firstMatch(layer, args, ctx);
+    if (index !== -1) matches.push(offset + index);
+    offset += layer.length;
+  }
+  for (const action of ACTION_PRECEDENCE) {
+    const index = matches.find((match) => rules[match]?.action === action);
+    if (index !== undefined) return index;
+  }
+  return -1;
+}
+
 /**
  * Checks `call` against the run's permission rules and returns the audit
  * entry, which the caller reports with {@link reportPermission} once the
@@ -422,7 +513,7 @@ export async function checkPermission(
   const { permissions = [] } = runtime;
   if (!audited(runtime, mode)) return undefined;
   const { args, ...ctx } = call;
-  const index = await firstMatch(permissions, args, ctx);
+  const index = await decidingMatch(permissions, args, ctx);
   const rule = permissions[index] as PermissionRule | undefined;
   return {
     ...decisionEntry(runtime, call, rule?.action ?? 'default'),

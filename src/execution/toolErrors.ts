@@ -6,6 +6,7 @@
  */
 
 import { sandboxErrorKind } from '../sandbox/errors';
+import { scrubSecrets } from './scrubSecrets';
 
 /** Why a tool call produced an error result. */
 export type ToolErrorKind =
@@ -97,7 +98,7 @@ export function toolErrorResult(input: ToolErrorInput): ToolErrorResult {
   const { toolName, toolCallId, error, details } = input;
   const kind = input.kind ?? declaredKind(error);
   const err = typeof error === 'string' ? undefined : (error as { name?: unknown; message?: unknown } | null | undefined);
-  const raw = typeof error === 'string' ? error : typeof err?.message === 'string' ? err.message : String(error);
+  const raw = scrubSecrets(typeof error === 'string' ? error : typeof err?.message === 'string' ? err.message : String(error));
   // A SandboxError's kind ('timeout'|'oom'|'driver') rides along so the span can carry `sandbox.error`.
   const sandboxError = sandboxErrorKind(error);
   return {
@@ -135,7 +136,7 @@ export function thrownToolError(
 ): { message: string; result: ToolErrorResult } {
   const { toolName, toolCallId, error, plainMessage } = input;
   const result = toolErrorResult({ toolName, error });
-  if (!sanitize || result.kind !== 'execution') return { message: plainMessage, result };
+  if (!sanitize || result.kind !== 'execution') return { message: scrubSecrets(plainMessage), result };
   let message = SANITIZER_FALLBACK_MESSAGE;
   try {
     const sanitized = sanitize(error, { toolName, toolCallId });

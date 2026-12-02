@@ -102,7 +102,7 @@ import { AgentRun, RUN_EVENTS, StreamingExecuteOptions, modelFinishReason, obser
 import type { AgentEvent } from './agentEvents';
 import { withSteerSignal, type InputQueue } from './inputQueue';
 import { assertOutputSchema, OutputError, outputInstruction, outputRepairMessage, truncatedOutput, validateOutput, type OutputSpec } from './structuredOutput';
-import { PLAN_MODE_INSTRUCTION, permissionModeOf, type PermissionOptions } from './permissions';
+import { approvalBinding, PLAN_MODE_INSTRUCTION, permissionModeOf, type PermissionOptions } from './permissions';
 import { assertToolSearchOptions, withToolSearch, type ToolSearchOptions } from './toolSearch';
 import { withDeferral } from './toolDeferral';
 import { RUN_CODE_TOOL, codeModeOf, nestedToolCaller, withCodeMode } from './codeMode';
@@ -1977,6 +1977,7 @@ export class AgentExecutor {
         args: toolResult.args || {},
         agentId: agent.id,
         createdAt,
+        binding: approvalBinding(options, toolCall.function.name, toolResult.args || {}),
         // A deadline past the last date a Date can hold (e.g. `1e20`) is no deadline at all.
         ...(typeof ttlMs === 'number' && Number.isFinite(ttlMs) && Date.now() + ttlMs <= MAX_DATE_MS && { expiresAt: new Date(Date.now() + ttlMs).toISOString() }),
         // Whose call it is, for `approve` and channel `approvers`.

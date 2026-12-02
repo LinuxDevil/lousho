@@ -656,6 +656,18 @@ export interface ApprovalAccessRequest {
 }
 
 // @public
+interface ApprovalBinding {
+    // (undocumented)
+    policyVersion: string;
+    // (undocumented)
+    resource: string;
+    // (undocumented)
+    sessionId?: string;
+    // (undocumented)
+    toolName: string;
+}
+
+// @public
 export interface ApprovalCheckContext {
     messages: readonly Message[];
     principal?: Readonly<Principal>;
@@ -672,6 +684,7 @@ export interface ApprovalDecision {
     // (undocumented)
     approved: boolean;
     args?: Record<string, unknown>;
+    binding?: Partial<ApprovalBinding>;
     // (undocumented)
     id: string;
     // (undocumented)
@@ -5384,6 +5397,7 @@ export interface PendingApproval {
     agentId?: string;
     // (undocumented)
     args: Record<string, unknown>;
+    binding?: ApprovalBinding;
     // (undocumented)
     createdAt: string;
     expiresAt?: string;

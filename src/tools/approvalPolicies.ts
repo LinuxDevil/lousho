@@ -62,10 +62,21 @@ export function once(options: { per?: 'tool' | 'args' } = {}): ApprovalPolicy {
  * approved it, `remember` when the decision asked to approve identical calls
  * for the rest of the session.
  */
-export function approvalMarker(args: unknown, options: { automatic?: boolean; remember?: 'session' } = {}): Record<string, unknown> {
+export function approvalMarker(args: unknown, options: { automatic?: boolean; remember?: 'session'; policy?: string } = {}): Record<string, unknown> {
   return {
-    approval: { approved: true, args: argsKey(args), ...(options.automatic && { automatic: true }), ...(options.remember && { remember: options.remember }) },
+    approval: {
+      approved: true,
+      args: argsKey(args),
+      ...(options.automatic && { automatic: true }),
+      ...(options.remember && { remember: options.remember }),
+      ...(options.remember && options.policy !== undefined && { policy: options.policy }),
+    },
   };
+}
+
+/** The canonical resource of a call: a stable hash of the tool name and its arguments, whatever their key order. */
+export function approvalResource(toolName: string, args: unknown): string {
+  return cyrb53(JSON.stringify([toolName, args ?? null], sortKeys));
 }
 
 interface ApprovalMark {
@@ -73,6 +84,7 @@ interface ApprovalMark {
   args?: unknown;
   automatic?: unknown;
   remember?: unknown;
+  policy?: unknown;
 }
 
 const markOf = (message: Message): ApprovalMark | undefined => message.metadata?.approval as ApprovalMark | undefined;
@@ -87,14 +99,16 @@ function wasApproved(message: Message, key: string | undefined): boolean {
 /**
  * Whether an earlier call of `toolName` in `messages` was
  * approved with `remember: 'session'` and the same `args` - the tool's
- * `needsApproval` then does not ask again.
+ * `needsApproval` then does not ask again. With `policy`, a grant made under
+ * other permission rules does not count.
  */
-export function rememberedApproval(messages: readonly Message[], toolName: string, args: unknown): boolean {
+export function rememberedApproval(messages: readonly Message[], toolName: string, args: unknown, policy?: string): boolean {
   let key: string | undefined;
   return messages.some((message) => {
     if (message.role !== 'tool' || message.toolName !== toolName) return false;
     const approval = markOf(message);
     if (approval?.approved !== true || approval.remember !== 'session') return false;
+    if (policy !== undefined && approval.policy !== undefined && approval.policy !== policy) return false;
     key ??= argsKey(args);
     return approval.args === key;
   });
