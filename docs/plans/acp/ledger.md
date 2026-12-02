@@ -169,5 +169,14 @@ Conflicts: C1 compaction overwrites history (→ separate event log); C2 per-run
 
 ## Phase 1b follow-ups
 
-- **Defect, owned by Phase 2A (permissions):** a rejected or cancelled permission emits `tool_call_update failed "Cancelled."` from `permit`, then `streamResolve({approved:false})` re-emits `in_progress` and `failed "Tool execution was rejected by the reviewer"` for the same call. Status goes backwards and the cancel reason is overwritten. Fix: one terminal update per tool call.
+- **Defect, moved to Phase 3 (ACP server owns `src/acp`):** a rejected or cancelled permission emits `tool_call_update failed "Cancelled."` from `permit`, then `streamResolve({approved:false})` re-emits `in_progress` and `failed "Tool execution was rejected by the reviewer"` for the same call. Status goes backwards and the cancel reason is overwritten. Fix: one terminal update per tool call.
 - Approval requests (`session/request_permission`) do not carry the turn id in `_meta` yet.
+
+## Phase 2 follow-ups
+
+- **Phase 3:** bind approvals to the ACP turn. Add `turnId?: string` to `ApprovalBinding`, send it from the ACP layer, and test that a response to a request from a cancelled or finished turn is refused (S5.2-a).
+- **Phase 3:** the ACP layer always sends `binding` on approval decisions.
+- **Open, 2A:** `permissionPolicyVersion` hashes `String(rule.when)`, so closure state changes do not change the version. Denies are rechecked anyway; only remembered grants are affected.
+- **Open, 2A:** permission layers are tracked by array identity (WeakMap); a copy of `runtime.permissions` falls back to first-match.
+- **Open, 2A:** `remoteAgent.ts` creates pauses without a binding.
+- **Open, 2B by design:** a trusted interpreter with args (`node <ws>/x.js`), a client `PATH` reaching `#!/usr/bin/env`, extra code-loading env vars, and grandchild processes not killed on session close. Adversary tests track these as `test.fails`.
