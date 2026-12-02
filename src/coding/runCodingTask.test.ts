@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { expect, test } from 'vitest';
 import { mockModel, type MockTurn } from '../testing';
 import { runCodingTask } from './runCodingTask';
@@ -90,6 +90,18 @@ test('cancellation while an edit awaits approval reports cancelled without writi
     });
     expect(outcome.status).toBe('cancelled');
     expect(await readFile(file, 'utf8')).toBe('old');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('headless coding accepts a workspace root relative to the process cwd', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lousho-relative-'));
+  try {
+    const outcome = await runCodingTask({
+      root: relative(process.cwd(), root), task: 'Say hi.', agent: { provider: mockModel(['Hi.']) },
+    });
+    expect(outcome.status).toBe('unverified');
   } finally {
     await rm(root, { recursive: true, force: true });
   }

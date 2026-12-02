@@ -4,14 +4,19 @@
  * Transport-independent: it reads lines from `input` and hands each outgoing
  * line to `write`; `lousho acp` wires them to stdin and stdout.
  */
+import { realpathSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
 import { awaitSignInGate } from '../oauth/signInPending';
-import type { SimpleAgent } from '../createAgent';
+import { createAgentConfigOf, type SimpleAgent } from '../createAgent';
 import type { AgentEvent, AgentEventOf, AgentEventType } from '../execution/agentEvents';
 import type { AgentSession } from '../session/AgentSession';
 import type { AgentStore } from '../storage/agentStore';
 import { newId } from '../utils/id';
 import { verifyWorkspace, type VerifyWorkspaceOptions, type WorkspaceVerificationReport } from '../execution/verifyWorkspace';
 import { SDKError } from '../execution/errors';
+import { OwnedResources, type AcpAgentFactory, type AgentSessionContext } from './sessionContext';
+
+type AcpVerification = Omit<VerifyWorkspaceOptions, 'signal' | 'repair' | 'onCheck'>;
 
 /** Options of {@link serveAcp}. */
 export interface ServeAcpOptions {
@@ -21,8 +26,9 @@ export interface ServeAcpOptions {
   write: (line: string) => void;
   /** Where the ACP sessions' transcripts live; default the agent's own `store`, or memory. */
   store?: Required<AgentStore>;
-  /** Explicit host-selected workspace checks. The protocol client cannot supply commands. */
-  verification?: Omit<VerifyWorkspaceOptions, 'signal' | 'repair' | 'onCheck'>;
+  /** Explicit host-selected workspace checks, or a builder of each session's checks. The protocol client cannot supply commands. */
+  verification?: Omit<VerifyWorkspaceOptions, 'signal' | 'repair' | 'onCheck'>
+    | ((context: AgentSessionContext) => Omit<VerifyWorkspaceOptions, 'signal' | 'repair' | 'onCheck'>);
 }
 
 type Json = Record<string, unknown>;
@@ -36,6 +42,11 @@ interface RpcMessage {
 }
 interface AcpSession {
   sdk: AgentSession;
+  agent: SimpleAgent;
+  verification?: AcpVerification;
+  lifetime: AbortController;
+  resources: OwnedResources;
+  approvals: Set<string>;
   abort?: AbortController;
   /** An `ask_question` the previous turn ended on: the next prompt answers it. */
   question?: string;
@@ -107,6 +118,21 @@ function toRpcError(error: unknown): Json {
 
 const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isId = (value: unknown): value is Id => value === null || typeof value === 'string' || typeof value === 'number';
+const isFactory = (source: SimpleAgent | AcpAgentFactory): source is AcpAgentFactory => typeof (source as Partial<AcpAgentFactory>).factory === 'function';
+
+function canonicalDir(dir: string): string {
+  try {
+    return realpathSync.native(resolve(dir));
+  } catch {
+    return resolve(dir);
+  }
+}
+
+function sharedRoot(agent: SimpleAgent, verification: ServeAcpOptions['verification']): string {
+  const project = createAgentConfigOf(agent)?.projectInstructions;
+  const root = (typeof project === 'object' ? project.cwd : undefined) ?? (typeof verification === 'object' ? verification.cwd : undefined);
+  return canonicalDir(root ?? process.cwd());
+}
 
 /** One ACP connection: its sessions, the requests it is waiting on and the replies still being worked out. */
 class AcpConnection {
@@ -114,14 +140,15 @@ class AcpConnection {
   private readonly waiting = new Map<string, (message: RpcMessage) => void>();
   private readonly inFlight = new Set<Promise<unknown>>();
   private nextRequest = 0;
+  private closing?: Promise<void>;
   private readonly methods: Record<string, (params: Json) => Json | Promise<Json>> = {
     initialize: () => ({
       protocolVersion: 1,
       agentCapabilities: { loadSession: false, promptCapabilities: { image: false, audio: false, embeddedContext: false } },
       authMethods: [],
-      ...(this.verification && { _meta: { 'lousho.com/verification': 1 } }),
+      ...(this.options.verification && { _meta: { 'lousho.com/verification': 1 } }),
     }),
-    'session/new': () => this.newSession(),
+    'session/new': (params) => this.newSession(params),
     'session/prompt': (params) => this.prompt(params),
   };
   private readonly notifications: Record<string, (params: Json) => void> = {
@@ -129,15 +156,13 @@ class AcpConnection {
   };
 
   constructor(
-    private readonly agent: SimpleAgent,
-    private readonly write: (line: string) => void,
-    private readonly store: Required<AgentStore> | undefined,
-    private readonly verification: ServeAcpOptions['verification']
+    private readonly source: SimpleAgent | AcpAgentFactory,
+    private readonly options: ServeAcpOptions
   ) {}
 
   /** Sends one JSON-RPC message. */
   private send(message: Json): void {
-    this.write(JSON.stringify({ jsonrpc: '2.0', ...message }));
+    this.options.write(JSON.stringify({ jsonrpc: '2.0', ...message }));
   }
 
   /** Sends a `session/update` notification. */
@@ -166,25 +191,77 @@ class AcpConnection {
     return [id, session];
   }
 
+  private workspaceOf(params: Json): string {
+    const { cwd, mcpServers } = params;
+    if (mcpServers !== undefined && !Array.isArray(mcpServers)) throw new RpcError(-32602, 'session/new mcpServers must be an array.');
+    if (Array.isArray(mcpServers) && mcpServers.length > 0) {
+      throw new RpcError(-32602, 'Session MCP servers are not supported yet: configure MCP servers in the agent itself.');
+    }
+    const shared = isFactory(this.source) ? undefined : sharedRoot(this.source, this.options.verification);
+    if (shared !== undefined && cwd == null) return shared;
+    if (typeof cwd !== 'string' || !isAbsolute(cwd)) {
+      throw new RpcError(-32602, `session/new needs an absolute cwd${typeof cwd === 'string' ? `, got '${cwd}'` : ''}.`);
+    }
+    if (shared !== undefined && canonicalDir(cwd) !== shared) {
+      throw new RpcError(-32602, `This agent serves '${shared}' only and cannot open a session in '${cwd}'.`);
+    }
+    return resolve(cwd);
+  }
+
   /** `session/new`: opens an SDK session under a fresh ACP session id. */
-  private newSession(): Json {
+  private async newSession(params: Json): Promise<Json> {
+    const cwd = this.workspaceOf(params);
     const sessionId = `acp-${newId()}`;
-    const { store } = this;
-    this.sessions.set(sessionId, { sdk: this.agent.session(store ? { id: sessionId, store } : { id: sessionId }) });
-    return { sessionId };
+    const lifetime = new AbortController();
+    const resources = new OwnedResources();
+    const context: AgentSessionContext = { sessionId, workspace: { cwd, allowedRoots: [cwd] }, lifetimeSignal: lifetime.signal };
+    try {
+      const agent = isFactory(this.source) ? await this.source.factory(context) : this.source;
+      if (isFactory(this.source)) {
+        resources.add(() => agent.close());
+        await agent.ready();
+      }
+      const { store, verification } = this.options;
+      const sdk = agent.session(store ? { id: sessionId, store } : { id: sessionId });
+      const session: AcpSession = {
+        sdk,
+        agent,
+        lifetime,
+        resources,
+        approvals: new Set(),
+        verification: typeof verification === 'function' ? verification(context) : verification,
+      };
+      if (this.closing) throw new RpcError(-32603, 'The ACP connection is closing.');
+      this.sessions.set(sessionId, session);
+      return { sessionId };
+    } catch (error) {
+      lifetime.abort();
+      await resources.dispose();
+      throw error;
+    }
   }
 
   /** Forwards a run's events as `session/update`s; resolves to how it ended. */
-  private async relay(sessionId: string, events: AsyncIterable<AgentEvent>): Promise<Outcome> {
+  private async relay(sessionId: string, session: AcpSession, events: AsyncIterable<AgentEvent>): Promise<Outcome> {
     const outcome: Outcome = { finishReason: 'stop' };
     for await (const event of events) {
       const payload = event.subagent ? undefined : (UPDATES[event.type] as ((e: AgentEvent) => Json | undefined) | undefined)?.(event);
       if (payload) this.update(sessionId, payload);
-      if (event.type === 'approval.requested') (outcome.paused ??= []).push(event);
+      if (event.type === 'approval.requested') {
+        session.approvals.add(event.approvalId);
+        (outcome.paused ??= []).push(event);
+      }
       if (event.type === 'error') outcome.error = event.error.message;
       if (event.type === 'run.done') outcome.finishReason = event.finishReason;
     }
     return outcome;
+  }
+
+  private approvalsOf(session: AcpSession, approvalId: string): SimpleAgent['approvals'] {
+    if (!session.approvals.has(approvalId)) {
+      throw new SDKError(`Approval '${approvalId}' does not belong to this ACP session.`, 'LOUSHO_AGENT_EXECUTION_FAILED');
+    }
+    return session.agent.approvals;
   }
 
   /** Asks the client about a paused tool call; true when it chose `allow`. */
@@ -215,27 +292,28 @@ class AcpConnection {
    * permission to continue (granting it means "I've signed in"; asked again
    * while the user has not), or cancels the call when it is rejected.
    */
-  private async signIn(sessionId: string, paused: Paused, signal: AbortSignal): Promise<Outcome> {
-    const { approvals } = this.agent;
+  private async signIn(sessionId: string, session: AcpSession, paused: Paused, signal: AbortSignal): Promise<Outcome> {
+    const approvals = this.approvalsOf(session, paused.approvalId);
     const name = paused.signIn?.displayName ?? paused.signIn?.provider ?? 'the provider';
     this.update(sessionId, { sessionUpdate: 'agent_message_chunk', content: text(`Sign in to ${name} to continue: ${paused.signIn?.url ?? ''}`) });
     for (;;) {
       if (!(await this.permit(sessionId, { ...paused, toolName: `Sign in to ${name}` }, signal))) {
-        return this.relay(sessionId, approvals.streamResolve({ id: paused.approvalId, approved: false }, { signal }));
+        return this.relay(sessionId, session, approvals.streamResolve({ id: paused.approvalId, approved: false }, { signal }));
       }
       const gate = await awaitSignInGate(approvals.streamResolve({ id: paused.approvalId, approved: true }, { signal }));
-      if (!gate.pending) return this.relay(sessionId, gate.events);
+      if (!gate.pending) return this.relay(sessionId, session, gate.events);
       this.update(sessionId, { sessionUpdate: 'agent_message_chunk', content: text('Not signed in yet: open the link first.') });
     }
   }
 
   /** Runs one prompt (or the answer to the pending question) through every pause until the run ends. */
   private async turn(sessionId: string, session: AcpSession, input: string, signal: AbortSignal): Promise<Outcome> {
-    const { approvals } = this.agent;
     const question = session.question;
     session.question = undefined;
-    const events = question ? approvals.streamAnswer({ id: question, answer: input }, { signal }) : session.sdk.stream(input, { signal });
-    let outcome = await this.relay(sessionId, events);
+    const events = question
+      ? this.approvalsOf(session, question).streamAnswer({ id: question, answer: input }, { signal })
+      : session.sdk.stream(input, { signal });
+    let outcome = await this.relay(sessionId, session, events);
     const waiting = new Map<string, Paused>();
     const decided = new Set<string>();
     while (!signal.aborted) {
@@ -251,19 +329,21 @@ class AcpConnection {
       decided.add(paused.approvalId);
       if (paused.kind === 'question') return this.ask(sessionId, session, paused);
       if (paused.kind === 'sign-in') {
-        outcome = await this.signIn(sessionId, paused, signal);
+        outcome = await this.signIn(sessionId, session, paused, signal);
         continue;
       }
       const approved = await this.permit(sessionId, paused, signal);
       // A partial decision can leave the other calls paused without re-emitting their events.
-      outcome = await this.relay(sessionId, approvals.streamResolve({ id: paused.approvalId, approved }, { signal }));
+      const approvals = this.approvalsOf(session, paused.approvalId);
+      outcome = await this.relay(sessionId, session, approvals.streamResolve({ id: paused.approvalId, approved }, { signal }));
     }
     return outcome;
   }
 
   private async verifyTurn(sessionId: string, runId: string, session: AcpSession, signal: AbortSignal):
     Promise<{ question: Outcome['question']; report: WorkspaceVerificationReport } | undefined> {
-    if (!this.verification) return;
+    const { verification } = session;
+    if (!verification) return;
     const notify = (event: Json) => this.send({
       method: '_lousho.com/verification',
       params: { sessionId, runId, ...event },
@@ -271,7 +351,7 @@ class AcpConnection {
     notify({ type: 'started' });
     let question: Outcome['question'];
     const report = await verifyWorkspace({
-      ...this.verification,
+      ...verification,
       signal,
       onCheck: (event) => notify({ type: 'check', ...event }),
       repair: async ({ checks }) => {
@@ -304,10 +384,10 @@ class AcpConnection {
       params: { sessionId, runId, status, ...(reason && { reason }) },
     });
     try {
-      if (this.verification) {
+      if (session.verification) {
         try {
-          await this.verification.ensureReady?.();
-          await this.verification.fingerprint(controller.signal);
+          await session.verification.ensureReady?.();
+          await session.verification.fingerprint(controller.signal);
         } catch (error) {
           if (controller.signal.aborted) throw error;
           terminal('blocked', error instanceof Error ? error.message : String(error));
@@ -381,9 +461,16 @@ class AcpConnection {
   }
 
   /** The client went away: stop what is running and let it settle. */
-  async close(): Promise<void> {
-    for (const session of this.sessions.values()) session.abort?.abort();
-    await Promise.allSettled([...this.inFlight]);
+  close(): Promise<void> {
+    this.closing ??= (async () => {
+      for (const session of this.sessions.values()) session.abort?.abort();
+      await Promise.allSettled([...this.inFlight]);
+      const sessions = [...this.sessions.values()].reverse();
+      this.sessions.clear();
+      for (const session of sessions) session.lifetime.abort();
+      await Promise.all(sessions.map((session) => session.resources.dispose()));
+    })();
+    return this.closing;
   }
 }
 
@@ -392,9 +479,11 @@ class AcpConnection {
  * session (`agent.session()`), so its prompts share history. Tool approvals
  * become `session/request_permission` requests; an `ask_question` pause ends
  * the turn with the question as the agent's message and the next prompt answers it.
+ * Pass `{ factory }` instead of an agent to build one dedicated agent per session,
+ * bound to the session's absolute `cwd` and closed when the connection ends.
  */
-export async function serveAcp(agent: SimpleAgent, options: ServeAcpOptions): Promise<void> {
-  const connection = new AcpConnection(agent, options.write, options.store, options.verification);
+export async function serveAcp(agent: SimpleAgent | AcpAgentFactory, options: ServeAcpOptions): Promise<void> {
+  const connection = new AcpConnection(agent, options);
   for await (const line of options.input) connection.receive(line);
   await connection.close();
 }

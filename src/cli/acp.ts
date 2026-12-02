@@ -11,32 +11,36 @@ import type { WorkspaceVerificationProfile } from '../execution/verifyWorkspace'
 import * as readline from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { serveAcp } from '../acp/serveAcp';
-import type { CreateAgentConfig } from '../createAgent';
+import type { AcpAgentFactory, AgentSessionContext } from '../acp/sessionContext';
+import { createCodingAgentConfig } from '../coding/codingAgent';
+import { createAgent, createAgentConfigOf, type CreateAgentConfig, type SimpleAgent } from '../createAgent';
 import { withConsoleOnStderr } from '../utils/consoleOnStderr';
 import { exitCodeFor, parseCommand, stringValue, usageError, type CommandSpec } from './args';
 import { buildAgent } from './chat';
 
-const USAGE = 'Usage: lousho acp <spec.yaml|spec.json|agent-dir|agent.ts> [--model provider/model] [--verify <profile.json>]';
+const USAGE = 'Usage: lousho acp <spec.yaml|spec.json|agent-dir|agent.ts> [--model provider/model] [--verify <profile.json>] [--coding]';
 
 const HELP = `${USAGE}
 
 Serves an agent to an editor (Zed and other ACP clients) over the Agent Client Protocol on stdio.
+Sessions share the agent and must open in its root; with --coding each session gets its own coding agent rooted at the absolute cwd the editor sends.
 The path is a spec file (.yaml/.yml/.json), an agent directory, or a .ts/.js module exporting an agent or createAgent() options.
 ./.env is loaded when it exists (variables already set win).
 
 Options:
   --model provider/model   use another model
   --verify profile.json    run check commands from this trusted profile after each completed turn
+  --coding                 give each session the coding tools, rooted at its cwd (replaces the agent's own tools)
   -h, --help               show this help`;
 
-const SPEC: CommandSpec = { command: 'acp', usage: USAGE, positionals: 1, options: { model: { type: 'string' }, verify: { type: 'string' } } };
+const SPEC: CommandSpec = { command: 'acp', usage: USAGE, positionals: 1, options: { model: { type: 'string' }, verify: { type: 'string' }, coding: { type: 'boolean' } } };
 
 /** Parses the arguments after `acp`; throws `LOUSHO_CONFIG_INVALID` for a missing path, an unknown flag or a flag without its value. */
-export function parseAcpArgs(args: string[]): { path: string; model?: string; verify?: string; help?: boolean } {
+export function parseAcpArgs(args: string[]): { path: string; model?: string; verify?: string; coding?: boolean; help?: boolean } {
   const { values, positionals, help } = parseCommand(SPEC, args);
   if (help) return { path: '', help };
   if (positionals.length !== 1) throw usageError(SPEC, 'a path is required (a spec file, an agent directory or a .ts/.js agent module).');
-  return { path: positionals[0], model: stringValue(values.model), ...(values.verify !== undefined && { verify: stringValue(values.verify) }) };
+  return { path: positionals[0], model: stringValue(values.model), ...(values.verify !== undefined && { verify: stringValue(values.verify) }), ...(values.coding === true && { coding: true }) };
 }
 
 export interface AcpIo {
@@ -47,6 +51,13 @@ export interface AcpIo {
   overrides?: CreateAgentConfig;
 }
 
+function sessionAgents(agent: SimpleAgent, coding: boolean, verificationChecks?: readonly string[]): SimpleAgent | AcpAgentFactory {
+  if (!coding) return agent;
+  const config = createAgentConfigOf(agent);
+  if (!config) throw new Error('--coding needs an agent built by createAgent(); this target exposes no config.');
+  return { factory: ({ workspace }) => createAgent(createCodingAgentConfig({ root: workspace.cwd, agent: config, verificationChecks })) };
+}
+
 /** Runs `lousho acp` with the arguments after `acp` until stdin ends; resolves with the exit code. */
 export async function runAcp(args: string[], io: AcpIo = { stdin: process.stdin, stdout: process.stdout, stderr: process.stderr }): Promise<number> {
   try {
@@ -55,18 +66,18 @@ export async function runAcp(args: string[], io: AcpIo = { stdin: process.stdin,
       io.stdout.write(`${HELP}\n`);
       return 0;
     }
-    const cwd = process.cwd();
     const profile = parsed.verify === undefined ? undefined : JSON.parse(await readFile(parsed.verify, 'utf8')) as WorkspaceVerificationProfile;
-    const verification = profile === undefined ? undefined : {
+    const verification = profile && (({ workspace: { cwd } }: AgentSessionContext) => ({
       cwd,
       profile,
       ensureReady: workspaceVerificationReadiness(cwd, profile),
       fingerprint: (signal?: AbortSignal) => gitWorkspaceFingerprint(cwd, signal),
-    };
+    }));
     const agent = await buildAgent(parsed.path, io, parsed.model, 'acp');
+    const source = sessionAgents(agent, parsed.coding === true, profile?.checks.map(({ id }) => id));
     const input = readline.createInterface({ input: io.stdin, crlfDelay: Infinity });
     try {
-      await withConsoleOnStderr(() => serveAcp(agent, { input, verification, write: (line) => void io.stdout.write(`${line}\n`) }));
+      await withConsoleOnStderr(() => serveAcp(source, { input, verification, write: (line) => void io.stdout.write(`${line}\n`) }));
     } finally {
       input.close();
       await agent.close().catch(() => undefined);

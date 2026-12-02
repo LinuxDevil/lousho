@@ -109,6 +109,7 @@ export * from './channels';
 
 // Agent Client Protocol server for editors such as Zed (`lousho acp`)
 export { serveAcp, type ServeAcpOptions } from './acp/serveAcp';
+export type { AcpAgentFactory, AgentFactory, AgentSessionContext } from './acp/sessionContext';
 
 // Declarative agent spec file format
 export * from './spec';

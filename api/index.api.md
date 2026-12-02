@@ -26,6 +26,11 @@ interface AbortListenerSpec {
 }
 
 // @public
+export interface AcpAgentFactory {
+    factory: AgentFactory;
+}
+
+// @public
 export const AGENT_EVENT_SCHEMA_VERSION: 1;
 
 // @public
@@ -250,6 +255,9 @@ export class AgentExecutionError extends SDKError {
 }
 
 // @public
+export type AgentFactory = (context: AgentSessionContext) => SimpleAgent | Promise<SimpleAgent>;
+
+// @public
 export interface AgentFingerprint {
     hash: string;
     instructions: string;
@@ -333,6 +341,16 @@ export class AgentSession<TObject = unknown> {
     setPermissionMode(mode: PermissionMode): void;
     stream(input: AgentInput, options?: SessionSendOptions): AgentRun<TObject>;
     protected get turnEvents(): ((event: AgentEvent) => void) | undefined;
+}
+
+// @public
+export interface AgentSessionContext {
+    lifetimeSignal: AbortSignal;
+    sessionId: string;
+    workspace: {
+        cwd: string;
+        allowedRoots: string[];
+    };
 }
 
 // @public
@@ -6634,13 +6652,13 @@ interface SequenceNode extends NodeRunOptions {
 }
 
 // @public
-export function serveAcp(agent: SimpleAgent, options: ServeAcpOptions): Promise<void>;
+export function serveAcp(agent: SimpleAgent | AcpAgentFactory, options: ServeAcpOptions): Promise<void>;
 
 // @public
 export interface ServeAcpOptions {
     input: AsyncIterable<string>;
     store?: Required<AgentStore>;
-    verification?: Omit<VerifyWorkspaceOptions, 'signal' | 'repair' | 'onCheck'>;
+    verification?: Omit<VerifyWorkspaceOptions, 'signal' | 'repair' | 'onCheck'> | ((context: AgentSessionContext) => Omit<VerifyWorkspaceOptions, 'signal' | 'repair' | 'onCheck'>);
     write: (line: string) => void;
 }
 

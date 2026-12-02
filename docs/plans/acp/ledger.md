@@ -31,19 +31,19 @@ Status: exists / partial / missing / conflict. Source: Phase 0 audit (2026-12-02
 | T-04 | request correlation, duplicate ids | partial | serveAcp.ts:150-152,352 | |
 | T-05 | EOF settles pending + aborts | partial | serveAcp.ts:384-400 | |
 | T-06 | compatibility fixtures | missing | serveAcp.test.ts | reuse PassThrough harness |
-| R-01 | AgentFactory / session context | missing | src/index.ts:111 | additive overload |
+| R-01 | AgentFactory / session context | done (1a) | src/acp/sessionContext.ts | additive overload |
 | R-02 | shared-agent compat for runCodingTask | exists | runCodingTask.ts:37,55 | |
 | R-03 | compile CLI config once, per-session agents | missing | cli/acp.ts:66, chat.ts:76-88 | |
 | R-04 | per-session cwd without process.chdir | missing | cli/acp.ts:58, codingAgent.ts:35 | createCodingAgentConfig({root}) |
-| R-05 | reject cwd/MCP in shared mode | conflict | serveAcp.ts:170 | reject explicitly |
-| R-06 | owned vs borrowed resources | missing | cli/acp.ts:72 | |
+| R-05 | reject cwd/MCP in shared mode | done (1a) | serveAcp.ts workspaceOf | session mcpServers still rejected with -32602 in factory mode; replace when Phase 2B lands |
+| R-06 | owned vs borrowed resources | done (1a) | sessionContext.ts OwnedResources | |
 | R-07 | AgentRuntime API | missing | serveAcp.ts:112-388 | extract turn/relay/permit/signIn |
 | R-08 | session lifetime signal | missing | serveAcp.ts:300 | |
 | R-09 | one active prompt per session | exists | serveAcp.ts:299 | |
 | R-10 | config transition lock | missing | — | |
 | R-11 | normalized events, stable ids | partial | serveAcp.ts:9,301 | |
 | R-12 | session state machine | missing | serveAcp.ts:37-42 | |
-| R-13 | approvals isolated per session | conflict | serveAcp.ts:219,234 | per-session approval store |
+| R-13 | approvals isolated per session | done (1a) | serveAcp.ts approvalsOf | factory: own store; shared: per-session membership guard |
 | C-01 | ACP client + supervisor | missing | src/acp | runCodingTask loopback as fake client |
 | C-02 | `lousho acp-client` debug CLI | missing | bin/lousho.js:75 | |
 | C-03 | remote subagents over ACP | missing | subagents/remoteAgent.ts:97 | RemoteSubagent marker |
