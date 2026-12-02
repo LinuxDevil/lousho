@@ -81,6 +81,15 @@ describe('S6-b converting ACP mcpServers', () => {
     expect(twice).toMatchObject({ code: -32602, message: expect.stringContaining("'docs'") });
     const reserved = await rpcError(() => parseSessionMcpServers([stdioServer('github')], { stdio: true, reservedNames: ['github'] }));
     expect(reserved).toMatchObject({ code: -32602, message: expect.stringContaining('github') });
+    const prefixed = await rpcError(() => parseSessionMcpServers([stdioServer('foo')], { stdio: true, reservedNames: ['acp_foo'] }));
+    expect(prefixed).toMatchObject({ code: -32602, message: expect.stringContaining('foo') });
+  });
+
+  test('S6-d server names that could sanitize to the same tool prefix are rejected before anything starts', async () => {
+    for (const name of ['a.b', 'a b', 'ü', 'x'.repeat(49), '']) {
+      const error = await rpcError(() => parseSessionMcpServers([stdioServer(name)], { stdio: true }));
+      expect(error).toMatchObject({ code: -32602 });
+    }
   });
 });
 

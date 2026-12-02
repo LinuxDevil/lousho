@@ -6,11 +6,13 @@ import { connectMcp } from './connect';
 const fixture = join(__dirname, '..', '..', 'acp', '__fixtures__', 'mcpServer.cjs');
 const server = (extra: Partial<McpStdioServerSpec> = {}): McpStdioServerSpec => ({ command: process.execPath, args: [fixture], stderr: 'capture', ...extra });
 
-test('S6-d two servers whose tool names collide are rejected instead of silently dropping one', async () => {
-  await expect(connectMcp({ 'a.b': server(), a_b: server() })).rejects.toMatchObject({
-    code: 'LOUSHO_CONFIG_INVALID',
-    message: expect.stringContaining("'a_b__whoami'"),
-  });
+test('two configured servers whose tool names collide keep the first and skip the other', async () => {
+  const mcp = await connectMcp({ 'a.b': server(), a_b: server() }, { lazy: false });
+  try {
+    expect(Object.keys(mcp.tools)).toEqual(['a_b__whoami']);
+  } finally {
+    await mcp.close();
+  }
 });
 
 test('distinct server names keep both servers tools', async () => {

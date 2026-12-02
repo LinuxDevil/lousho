@@ -24,6 +24,7 @@ export interface AuthorizedMcp {
 const PREFIX = 'acp_';
 const MAX_SERVERS = 16;
 const MAX_NAME = 48;
+const NAME = new RegExp(`^[A-Za-z0-9_-]{1,${MAX_NAME}}$`);
 const CONNECT_TIMEOUT_MS = 30_000;
 const LOADER_ENV = /^(?:LD_|DYLD_)|^(?:NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONSTARTUP|PERL5OPT|PERL5LIB|RUBYOPT|BASH_ENV|ENV)$/i;
 const STDIO_OPT_IN = 'stdio MCP servers listed by the client run without a sandbox, with this agent\'s authority, so they are off; '
@@ -59,8 +60,8 @@ function strings(value: unknown, server: string): string[] {
 }
 
 function parseOne(entry: unknown): AcpMcpServer {
-  if (!isObject(entry) || typeof entry.name !== 'string' || !entry.name.trim() || entry.name.length > MAX_NAME) {
-    throw invalid(`Every session/new mcpServers entry needs a name of 1 to ${MAX_NAME} characters.`);
+  if (!isObject(entry) || typeof entry.name !== 'string' || !NAME.test(entry.name)) {
+    throw invalid(`Every session/new mcpServers entry needs a name of 1 to ${MAX_NAME} letters, digits, '-' or '_'.`);
   }
   const { name, type } = entry;
   if (type === 'sse') throw unsupported(`MCP server '${name}': the SSE transport is not supported; use type 'http' or stdio.`);
@@ -74,7 +75,6 @@ function parseOne(entry: unknown): AcpMcpServer {
   throw invalid(`MCP server '${name}': expected a stdio server ({ name, command, args, env }) or type 'http' ({ name, url, headers }).`);
 }
 
-/** Validates `session/new` mcpServers in ACP shape; refuses them all when the host has no session MCP policy. */
 export function parseSessionMcpServers(raw: unknown, policy: SessionMcpPolicy | undefined): AcpMcpServer[] {
   if (raw === undefined || raw === null) return [];
   if (!Array.isArray(raw)) throw invalid('session/new mcpServers must be an array.');
@@ -88,7 +88,7 @@ export function parseSessionMcpServers(raw: unknown, policy: SessionMcpPolicy | 
   const seen = new Set<string>();
   for (const { name } of servers) {
     if (seen.has(name)) throw invalid(`session/new lists MCP server '${name}' twice.`);
-    if (reserved.has(name)) throw invalid(`MCP server '${name}' conflicts with an MCP server the agent configures; rename it.`);
+    if (reserved.has(name) || reserved.has(PREFIX + name)) throw invalid(`MCP server '${name}' conflicts with an MCP server the agent configures; rename it.`);
     seen.add(name);
   }
   return servers;
@@ -201,7 +201,6 @@ function secretsOf(server: AcpMcpServer): string[] {
   return values;
 }
 
-/** Authorizes each server before anything starts: resolves stdio executables, filters env, checks HTTP destinations. */
 export async function authorizeSessionMcp(servers: AcpMcpServer[], policy: SessionMcpPolicy, workspace: AgentSessionContext['workspace']): Promise<AuthorizedMcp> {
   const specs: Record<string, McpServerSpec> = {};
   for (const server of servers) {
@@ -224,7 +223,6 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-/** Connects one ACP session's MCP servers; the connections belong to the session's resources and close with it. */
 export class SessionMcpManager {
   constructor(
     private readonly resources: OwnedResources,

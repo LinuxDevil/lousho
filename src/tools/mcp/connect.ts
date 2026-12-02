@@ -14,7 +14,6 @@ import type { McpServerSpec, McpStdioServerSpec } from '../../spec/schema';
 import type { NamedToolDescriptor } from '../../types';
 import type { OAuthTokenStore } from '../../oauth/types';
 import { noopLogger, type Logger } from '../../execution/logger';
-import { ConfigurationError } from '../../execution/errors';
 import { SDKError } from '../../utils/sdkError';
 import { brandClass } from '../../utils/brand';
 import { loadOptionalPeer, MissingPeerDependencyError } from '../../providers/optionalPeer';
@@ -378,10 +377,6 @@ export async function connectMcp(
   const tools: Record<string, NamedToolDescriptor> = {};
   /** The keys of `tools` each server owns, so a re-list replaces only its own. */
   const owned = new Map<ServerConnection, string[]>();
-  const ownerOf = (key: string) => [...owned].find(([, keys]) => keys.includes(key))?.[0].name;
-  const conflicts = (connection: ServerConnection, serverTools: Record<string, NamedToolDescriptor>) =>
-    Object.keys(serverTools).filter((key) => Object.hasOwn(tools, key)).map((key) =>
-      `MCP servers '${ownerOf(key)}' and '${connection.name}' both offer a tool named '${key}'`);
   const add = (connection: ServerConnection, serverTools: Record<string, NamedToolDescriptor>) => {
     const keys: string[] = [];
     for (const [key, tool] of Object.entries(serverTools)) {
@@ -416,11 +411,6 @@ export async function connectMcp(
   for (const [index, result] of loaded.entries()) {
     if (result.status === 'fulfilled') {
       const connection = connections[index];
-      const clash = conflicts(connection, result.value);
-      if (clash.length > 0) {
-        await close();
-        throw new ConfigurationError(`connectMcp: ${clash.join('; ')}. Rename one of the servers.`, 'mcpServers');
-      }
       loadedConnections.push(connection);
       add(connection, result.value);
       connection.onToolsChanged = () => void relist(connection);
