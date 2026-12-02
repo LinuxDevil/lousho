@@ -4,25 +4,12 @@
 
 ```ts
 
-import { AgentCapabilities } from '@agentclientprotocol/sdk';
-import { AuthMethod } from '@agentclientprotocol/sdk';
-import { ContentBlock } from '@agentclientprotocol/sdk';
 import * as http from 'node:http';
-import { Implementation } from '@agentclientprotocol/sdk';
 import { IncomingMessage } from 'node:http';
 import { KeyObject } from 'node:crypto';
 import { LanguageModel } from 'ai';
-import { McpServer } from '@agentclientprotocol/sdk';
 import * as net from 'node:net';
-import { PermissionOption } from '@agentclientprotocol/sdk';
-import { PermissionOptionKind } from '@agentclientprotocol/sdk';
-import { PlanEntry } from '@agentclientprotocol/sdk';
-import { RequestPermissionOutcome } from '@agentclientprotocol/sdk';
-import { SessionUpdate } from '@agentclientprotocol/sdk';
-import { StopReason } from '@agentclientprotocol/sdk';
 import { Tool } from 'ai';
-import { ToolCall as ToolCall_2 } from '@agentclientprotocol/sdk';
-import { ToolCallUpdate } from '@agentclientprotocol/sdk';
 import { ZodError } from 'zod';
 import { ZodTypeAny } from 'zod';
 
@@ -95,7 +82,7 @@ export class AcpClientError extends Error {
 }
 
 // @public
-export type AcpClientErrorCode = 'invalid_definition' | 'spawn_failed' | 'startup_timeout' | 'request_timeout' | 'unsupported_protocol' | 'unsupported' | 'busy' | 'remote_error' | 'process_exited' | 'frame_too_large' | 'protocol_error' | 'closed' | 'event_queue_overflow';
+export type AcpClientErrorCode = 'invalid_definition' | 'spawn_failed' | 'startup_timeout' | 'request_timeout' | 'turn_timeout' | 'unsupported_protocol' | 'unsupported' | 'busy' | 'remote_error' | 'process_exited' | 'frame_too_large' | 'protocol_error' | 'closed' | 'event_queue_overflow';
 
 // @public
 export type AcpClientEvent = {
@@ -202,6 +189,26 @@ export interface AgentApprovals {
     }, options?: ResolveApprovalOptions): AgentRun;
     streamResolve(decision: ApprovalDecision, options?: ResolveApprovalOptions): AgentRun;
 }
+
+// @public (undocumented)
+type AgentAuthCapabilities = {
+    logout?: LogoutCapabilities | null;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
+type AgentCapabilities = {
+    loadSession?: boolean;
+    promptCapabilities?: PromptCapabilities;
+    mcpCapabilities?: McpCapabilities;
+    sessionCapabilities?: SessionCapabilities;
+    auth?: AgentAuthCapabilities;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
 
 // @public
 export type AgentCompaction = boolean | AgentCompactionOptions;
@@ -762,6 +769,16 @@ export function allow(tools: PermissionToolMatcher): PermissionRule;
 // @public
 export function always(): true;
 
+// @public (undocumented)
+type Annotations = {
+    audience?: Array<Role> | null;
+    lastModified?: string | null;
+    priority?: number | null;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 export class AnthropicProvider extends AiSdkProvider<AnthropicProviderConfig> {
     protected cachesPrompt(modelId: string, options: GenerateOptions): boolean;
@@ -994,6 +1011,16 @@ export function atMost(limit: number): Check<number>;
 // @public
 export type Attestation = 'attested' | 'unattested';
 
+// @public (undocumented)
+type AudioContent = {
+    annotations?: Annotations | null;
+    data: string;
+    mimeType: string;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 interface AuthChallenge {
     // (undocumented)
@@ -1005,6 +1032,38 @@ interface AuthChallenge {
 // @public
 type AuthFn = ((request: Request) => AuthResult | Promise<AuthResult>) & {
     challenges?: readonly AuthChallenge[];
+};
+
+// @public (undocumented)
+type AuthMethod = (AuthMethodTerminal & {
+    type: 'terminal';
+}) | AuthMethodAgent;
+
+// @public (undocumented)
+type AuthMethodAgent = {
+    id: AuthMethodId;
+    name: string;
+    description?: string | null;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
+type AuthMethodId = string;
+
+// @public (undocumented)
+type AuthMethodTerminal = {
+    id: AuthMethodId;
+    name: string;
+    description?: string | null;
+    args?: Array<string>;
+    env?: {
+        [key: string]: string;
+    };
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
 };
 
 // @public
@@ -1068,6 +1127,27 @@ export interface AutoApprovalVerdict {
 // @public
 export type AutoApprover = (req: AutoApprovalRequest, signal: AbortSignal) => Promise<AutoApprovalVerdict>;
 
+// @public (undocumented)
+type AvailableCommand = {
+    name: string;
+    description: string;
+    input?: AvailableCommandInput | null;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
+type AvailableCommandInput = UnstructuredCommandInput;
+
+// @public (undocumented)
+type AvailableCommandsUpdate = {
+    availableCommands: Array<AvailableCommand>;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 export type BackgroundTaskStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'awaiting-approval';
 
@@ -1111,6 +1191,16 @@ interface BestOfAllNode {
     // (undocumented)
     type: 'bestOfAll';
 }
+
+// @public (undocumented)
+type BlobResourceContents = {
+    blob: string;
+    mimeType?: string | null;
+    uri: string;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
 
 // @public
 export const BRIDGE_PROTOCOL_VERSION = 1;
@@ -1813,6 +1903,9 @@ export interface CompactionHookOptions extends Omit<CompactMessagesOptions, 'mod
     onCompaction?: (info: CompactionInfo) => void;
 }
 
+// @public (undocumented)
+type CompactionId = string;
+
 // @public
 export interface CompactionInfo {
     appliedStrategy?: string;
@@ -1859,6 +1952,9 @@ interface CompactionStartEvent extends AgentEventBase<'compaction.start'> {
     trigger?: 'manual';
 }
 
+// @public (undocumented)
+type CompactionStatus = 'in_progress' | 'completed' | 'failed' | 'cancelled' | string;
+
 // @public
 export interface CompactionStrategy {
     // (undocumented)
@@ -1867,8 +1963,28 @@ export interface CompactionStrategy {
     name: string;
 }
 
+// @public (undocumented)
+type CompactionSummaryChunk = {
+    compactionId: CompactionId;
+    content: ContentBlock;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 export type CompactionTokenCounter = (input: Message | Message[]) => number;
+
+// @public (undocumented)
+type CompactionUpdate = {
+    compactionId: CompactionId;
+    status: CompactionStatus;
+    summary?: Array<ContentBlock> | null;
+    error?: string | null;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
 
 // @public
 export function compactMessages(messages: Message[], options?: CompactMessagesOptions): Promise<CompactionResult>;
@@ -1923,6 +2039,14 @@ interface ConditionNode {
     type: 'condition';
 }
 
+// @public (undocumented)
+type ConfigOptionUpdate = {
+    configOptions: Array<SessionConfigOption>;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 export class ConfigurationError extends SDKError {
     constructor(message: string, field?: string | undefined, code?: ErrorCode, options?: SDKErrorOptions);
@@ -1943,6 +2067,36 @@ export interface ConnectMcpOptions {
     tokens?: OAuthTokenStore;
 }
 
+// @public (undocumented)
+type Content = {
+    content: ContentBlock;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
+type ContentBlock = (TextContent & {
+    type: 'text';
+}) | (ImageContent & {
+    type: 'image';
+}) | (AudioContent & {
+    type: 'audio';
+}) | (ResourceLink & {
+    type: 'resource_link';
+}) | (EmbeddedResource & {
+    type: 'resource';
+});
+
+// @public (undocumented)
+type ContentChunk = {
+    content: ContentBlock;
+    messageId?: MessageId | null;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 export type ContentPart = TextContentPart | ImageContentPart | FileContentPart;
 
@@ -1959,6 +2113,15 @@ export function continueChannelSignIn(channels: {
 } | undefined, result: {
     approvalId?: string;
 }): void;
+
+// @public (undocumented)
+type Cost = {
+    amount: number;
+    currency: string;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
 
 // @public
 export function createAgent<TOutput extends StandardSchemaV1 = StandardSchemaV1>(config?: CreateAgentConfig<TOutput>): SimpleAgent<InferSchemaOutput<TOutput>>;
@@ -2134,6 +2297,14 @@ export type CredentialOwner = 'app' | 'user';
 
 // @public
 export const currentDateTool: ToolDescriptor;
+
+// @public (undocumented)
+type CurrentModeUpdate = {
+    currentModeId: SessionModeId;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
 
 // @public
 interface CustomWebhookAuth {
@@ -2365,6 +2536,16 @@ export function describeApproval(pending: PendingApproval): PendingApproval;
 // @public
 export function describeBudgetFailure(result: ExecutionResult, limits: Budget): string;
 
+// @public (undocumented)
+type Diff = {
+    path: string;
+    oldText?: string | null;
+    newText: string;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 export function discordChannel(options: DiscordChannelOptions): Channel<DiscordInteraction>;
 
@@ -2475,6 +2656,18 @@ type EditorShapeStep = StepNode | SequenceNode | ParallelNode | OneOfNode | ForE
 // @public
 type EditorStep = EditorShapeStep | RuntimeStep;
 
+// @public (undocumented)
+type EmbeddedResource = {
+    annotations?: Annotations | null;
+    resource: EmbeddedResourceResource;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
+type EmbeddedResourceResource = TextResourceContents | BlobResourceContents;
+
 // @public
 export interface EmbeddingProvider {
     embed(texts: readonly string[], options?: {
@@ -2501,6 +2694,15 @@ export interface EnqueueResult {
     applied: false | Promise<boolean>;
     id: string;
 }
+
+// @public (undocumented)
+type EnvVariable = {
+    name: string;
+    value: string;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
 
 // @public
 export function equals<T>(expected: T): Check<T>;
@@ -3862,6 +4064,15 @@ export interface HttpChannelOptions {
     verify?: (req: ChannelRequest) => Promise<boolean>;
 }
 
+// @public (undocumented)
+type HttpHeader = {
+    name: string;
+    value: string;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
 
@@ -3953,6 +4164,17 @@ export type HubScope = (typeof HUB_SCOPES)[number];
 // @public
 export function hubTools(options?: HubOptions): DefinedTool[];
 
+// @public (undocumented)
+type ImageContent = {
+    annotations?: Annotations | null;
+    data: string;
+    mimeType: string;
+    uri?: string | null;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 export interface ImageContentPart {
     // (undocumented)
@@ -3962,6 +4184,16 @@ export interface ImageContentPart {
     // (undocumented)
     type: 'image';
 }
+
+// @public (undocumented)
+type Implementation = {
+    name: string;
+    title?: string | null;
+    version: string;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
 
 // @public
 export function includes(needle: string): Check<string>;
@@ -4382,6 +4614,13 @@ export interface Logger {
 }
 
 // @public (undocumented)
+type LogoutCapabilities = {
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
 interface LoopNode {
     // (undocumented)
     condition: string;
@@ -4525,6 +4764,15 @@ export type McpApproval = 'annotations' | 'always' | 'never' | ((tool: {
     args?: Record<string, unknown>;
 }) => boolean);
 
+// @public (undocumented)
+type McpCapabilities = {
+    http?: boolean;
+    sse?: boolean;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 export interface McpClientLike {
     callTool(params: {
@@ -4618,6 +4866,23 @@ export interface McpOAuthOptions {
     scopes?: readonly string[];
 }
 
+// @public (undocumented)
+type McpServer = (McpServerHttp & {
+    type: 'http';
+}) | (McpServerSse & {
+    type: 'sse';
+}) | McpServerStdio;
+
+// @public (undocumented)
+type McpServerHttp = {
+    name: string;
+    url: string;
+    headers: Array<HttpHeader>;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 export type McpServerSpec = McpStdioServerSpec | McpHttpServerSpec;
 
@@ -4634,8 +4899,29 @@ type McpServerSpecV2 = (Omit<McpStdioServerSpec, 'env'> & {
     };
 });
 
+// @public (undocumented)
+type McpServerSse = {
+    name: string;
+    url: string;
+    headers: Array<HttpHeader>;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 export type McpServerStatus = 'idle' | 'connected' | 'failed' | 'needs-auth';
+
+// @public (undocumented)
+type McpServerStdio = {
+    name: string;
+    command: string;
+    args: Array<string>;
+    env: Array<EnvVariable>;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
 
 // @public
 export class McpStartError extends SDKError {
@@ -4916,6 +5202,9 @@ export interface Message {
     toolName?: string;
 }
 
+// @public (undocumented)
+type MessageId = string;
+
 // @public
 export type MessageRole = 'system' | 'user' | 'assistant' | 'tool';
 
@@ -5166,6 +5455,19 @@ export function normalizeUsage(raw: ProviderUsage | undefined): Usage | undefine
 
 // @public
 export function normalizeWorkspacePath(path: string, platform?: string): string;
+
+// @public (undocumented)
+type Notice = {
+    severity: NoticeSeverity;
+    title: string;
+    description?: string | null;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
+type NoticeSeverity = 'info' | 'warning' | 'error' | string;
 
 // @public
 export interface OAuthCallbackParams {
@@ -5669,6 +5971,22 @@ export interface PermissionModeChange {
     to: PermissionMode;
 }
 
+// @public (undocumented)
+type PermissionOption = {
+    optionId: PermissionOptionId;
+    name: string;
+    kind: PermissionOptionKind;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
+type PermissionOptionId = string;
+
+// @public (undocumented)
+type PermissionOptionKind = 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always';
+
 // @public
 export interface PermissionOptions {
     onPermissionDecision?: (entry: PermissionDecisionEntry, context: PermissionAuditContext) => void;
@@ -5789,6 +6107,30 @@ export interface PiProviderConfig extends LLMProviderConfig {
     models?: readonly PiModel[];
 }
 
+// @public (undocumented)
+type Plan = {
+    entries: Array<PlanEntry>;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
+type PlanEntry = {
+    content: string;
+    priority: PlanEntryPriority;
+    status: PlanEntryStatus;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
+type PlanEntryPriority = 'high' | 'medium' | 'low';
+
+// @public (undocumented)
+type PlanEntryStatus = 'pending' | 'in_progress' | 'completed';
+
 // @public
 export interface PolicyLine {
     // (undocumented)
@@ -5888,6 +6230,16 @@ export interface ProjectInstructions {
 
 // @public
 export type PromptCachingOption = 'auto' | false;
+
+// @public (undocumented)
+type PromptCapabilities = {
+    image?: boolean;
+    audio?: boolean;
+    embeddedContext?: boolean;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
 
 // @public
 export function promptInjectionGuardrail(options?: {
@@ -6241,6 +6593,13 @@ export interface RepeatConfig {
     repeat?: number;
 }
 
+// @public (undocumented)
+type RequestPermissionOutcome = {
+    outcome: 'cancelled';
+} | (SelectedPermissionOutcome & {
+    outcome: 'selected';
+});
+
 // @public
 export function resilientProvider(provider: LLMProvider, config: Pick<LLMProviderConfig, 'maxRetries' | 'timeout'>): LLMProvider;
 
@@ -6314,6 +6673,20 @@ export function resolveSpecTool(name: string): ToolDescriptor;
 // @public
 export function resolveToolRef(ref: ToolRef, host: ToolRefHost, field: string): Promise<ResolvedTools>;
 
+// @public (undocumented)
+type ResourceLink = {
+    annotations?: Annotations | null;
+    description?: string | null;
+    mimeType?: string | null;
+    name: string;
+    size?: number | null;
+    title?: string | null;
+    uri: string;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 interface ResponseWatch {
     asStream?(text: string): string | undefined;
@@ -6351,6 +6724,9 @@ export interface RewindResult {
         reason: 'changed-since' | 'too-large' | 'not-a-file';
     }>;
 }
+
+// @public (undocumented)
+type Role = 'assistant' | 'user';
 
 // @public
 export type RouteHandler = (request: Request) => Promise<Response>;
@@ -6793,6 +7169,14 @@ export function secretsGuardrail(options?: {
     name?: string;
 }): IoGuardrail;
 
+// @public (undocumented)
+type SelectedPermissionOutcome = {
+    optionId: PermissionOptionId;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 export interface SendOptions {
     approvalTtlMs?: number;
@@ -6872,6 +7256,13 @@ export interface SessionAccessRequest {
 // @public
 export type SessionAction = 'read' | 'chat' | 'approve';
 
+// @public (undocumented)
+type SessionAdditionalDirectoriesCapabilities = {
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 export class SessionAwaitingApprovalError extends SDKError {
     constructor(sessionId: string, approvalId: string | undefined,
@@ -6890,6 +7281,26 @@ export interface SessionBudget {
     // (undocumented)
     spent: BudgetSpent;
 }
+
+// @public (undocumented)
+type SessionCapabilities = {
+    list?: SessionListCapabilities | null;
+    delete?: SessionDeleteCapabilities | null;
+    additionalDirectories?: SessionAdditionalDirectoriesCapabilities | null;
+    systemPrompt?: SessionSystemPromptCapabilities | null;
+    resume?: SessionResumeCapabilities | null;
+    close?: SessionCloseCapabilities | null;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
+type SessionCloseCapabilities = {
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
 
 // @public
 interface SessionCompactOptions extends Pick<CompactMessagesOptions, 'strategy' | 'protectedTokens' | 'contextWindow'> {
@@ -6913,6 +7324,74 @@ interface SessionCompactResult {
     tokensBefore: number;
 }
 
+// @public (undocumented)
+type SessionConfigBoolean = {
+    currentValue: boolean;
+};
+
+// @public (undocumented)
+type SessionConfigGroupId = string;
+
+// @public (undocumented)
+type SessionConfigId = string;
+
+// @public (undocumented)
+type SessionConfigOption = ((SessionConfigSelect & {
+    type: 'select';
+}) | (SessionConfigBoolean & {
+    type: 'boolean';
+})) & {
+    id: SessionConfigId;
+    name: string;
+    description?: string | null;
+    category?: SessionConfigOptionCategory | null;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
+type SessionConfigOptionCategory = 'mode' | 'model' | 'model_config' | 'thought_level' | string;
+
+// @public (undocumented)
+type SessionConfigSelect = {
+    currentValue: SessionConfigValueId;
+    options: SessionConfigSelectOptions;
+};
+
+// @public (undocumented)
+type SessionConfigSelectGroup = {
+    group: SessionConfigGroupId;
+    name: string;
+    options: Array<SessionConfigSelectOption>;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
+type SessionConfigSelectOption = {
+    value: SessionConfigValueId;
+    name: string;
+    description?: string | null;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
+type SessionConfigSelectOptions = Array<SessionConfigSelectOption> | Array<SessionConfigSelectGroup>;
+
+// @public (undocumented)
+type SessionConfigValueId = string;
+
+// @public (undocumented)
+type SessionDeleteCapabilities = {
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 export interface SessionForkOptions {
     fromStep: number;
@@ -6935,6 +7414,22 @@ export interface SessionHistoryStep {
     turn: number;
 }
 
+// @public (undocumented)
+type SessionInfoUpdate = {
+    title?: string | null;
+    updatedAt?: string | null;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
+type SessionListCapabilities = {
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 export interface SessionMcpPolicy {
     localNetwork?: boolean;
@@ -6942,6 +7437,9 @@ export interface SessionMcpPolicy {
     stdio?: boolean;
     workspaceExecutables?: boolean;
 }
+
+// @public (undocumented)
+type SessionModeId = string;
 
 // @public
 export interface SessionOptions {
@@ -6955,6 +7453,13 @@ export interface SessionOptions {
     turnHistoryLimit?: number;
     turnPolicy?: 'queue' | 'steer' | 'wait';
 }
+
+// @public (undocumented)
+type SessionResumeCapabilities = {
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
 
 // @public
 export type SessionRunner = (input: Message[], signal?: AbortSignal, checkpoint?: SessionTurnOptions, call?: SessionTurnCall) => Promise<ExecutionResult>;
@@ -6989,6 +7494,29 @@ export interface SessionStores {
 // @public
 export type SessionStreamRunner = (input: Message[], signal?: AbortSignal, checkpoint?: SessionTurnOptions, call?: SessionTurnCall) => AgentRun;
 
+// @public (undocumented)
+type SessionSystemPromptCapabilities = {
+    mode?: SessionSystemPromptModeCapabilities | null;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
+type SessionSystemPromptModeCapabilities = {
+    override?: SessionSystemPromptOverrideCapabilities | null;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
+type SessionSystemPromptOverrideCapabilities = {
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 export interface SessionTurnCall {
     // (undocumented)
@@ -7012,6 +7540,37 @@ export type SessionTurnOptions = Partial<SessionTurnCheckpoint> & {
     permissionMode?: PermissionOptions['permissionMode'];
     onAgentEvent?: (event: AgentEvent) => void;
 };
+
+// @public (undocumented)
+type SessionUpdate = (ContentChunk & {
+    sessionUpdate: 'user_message_chunk';
+}) | (ContentChunk & {
+    sessionUpdate: 'agent_message_chunk';
+}) | (ContentChunk & {
+    sessionUpdate: 'agent_thought_chunk';
+}) | (ToolCall_2 & {
+    sessionUpdate: 'tool_call';
+}) | (ToolCallUpdate & {
+    sessionUpdate: 'tool_call_update';
+}) | (Plan & {
+    sessionUpdate: 'plan';
+}) | (AvailableCommandsUpdate & {
+    sessionUpdate: 'available_commands_update';
+}) | (CurrentModeUpdate & {
+    sessionUpdate: 'current_mode_update';
+}) | (ConfigOptionUpdate & {
+    sessionUpdate: 'config_option_update';
+}) | (SessionInfoUpdate & {
+    sessionUpdate: 'session_info_update';
+}) | (UsageUpdate & {
+    sessionUpdate: 'usage_update';
+}) | (Notice & {
+    sessionUpdate: 'notice';
+}) | (CompactionUpdate & {
+    sessionUpdate: 'compaction_update';
+}) | (CompactionSummaryChunk & {
+    sessionUpdate: 'compaction_summary_chunk';
+});
 
 // @public
 export function setTokenEstimator(estimator?: TokenEstimator): void;
@@ -7350,6 +7909,9 @@ export interface StepUsage {
     // (undocumented)
     usage: Usage;
 }
+
+// @public (undocumented)
+type StopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled';
 
 // @public
 export interface StreamChunk {
@@ -7703,6 +8265,26 @@ export interface TelegramUser {
     username?: string;
 }
 
+// @public (undocumented)
+type Terminal = {
+    terminalId: TerminalId;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
+type TerminalId = string;
+
+// @public (undocumented)
+type TextContent = {
+    annotations?: Annotations | null;
+    text: string;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 export interface TextContentPart {
     // (undocumented)
@@ -7725,6 +8307,16 @@ export interface TextDoneEvent extends AgentEventBase<'text.done'> {
 
 // @public
 export function textOf(message: TextSource | TextSource['content']): string;
+
+// @public (undocumented)
+type TextResourceContents = {
+    mimeType?: string | null;
+    text: string;
+    uri: string;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
 
 // @public
 type TextSource = {
@@ -7905,6 +8497,22 @@ export interface ToolCall {
     type: 'function';
 }
 
+// @public (undocumented)
+type ToolCall_2 = {
+    toolCallId: ToolCallId;
+    title: string;
+    name?: string | null;
+    kind?: ToolKind;
+    status?: ToolCallStatus;
+    content?: Array<ToolCallContent>;
+    locations?: Array<ToolCallLocation>;
+    rawInput?: unknown;
+    rawOutput?: unknown;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 export function toolCallArgs(call: ToolCall | {
     args?: unknown;
@@ -7913,6 +8521,15 @@ export function toolCallArgs(call: ToolCall | {
         arguments?: unknown;
     };
 }): Record<string, unknown> | undefined;
+
+// @public (undocumented)
+type ToolCallContent = (Content & {
+    type: 'content';
+}) | (Diff & {
+    type: 'diff';
+}) | (Terminal & {
+    type: 'terminal';
+});
 
 // @public
 export interface ToolCallHookContext extends HookContext {
@@ -7937,6 +8554,18 @@ export interface ToolCallHookResult {
     result: unknown;
 }
 
+// @public (undocumented)
+type ToolCallId = string;
+
+// @public (undocumented)
+type ToolCallLocation = {
+    path: string;
+    line?: number | null;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 export function toolCallName(call: ToolCall | {
     id?: string;
@@ -7956,6 +8585,25 @@ interface ToolCallNode extends NodeRunOptions {
 
 // @public
 export function toolCallOrder(expected: ExpectedCall[]): (result: ExecutionResult) => number;
+
+// @public (undocumented)
+type ToolCallStatus = 'pending' | 'in_progress' | 'completed' | 'failed';
+
+// @public (undocumented)
+type ToolCallUpdate = {
+    toolCallId: ToolCallId;
+    kind?: ToolKind | null;
+    status?: ToolCallStatus | null;
+    title?: string | null;
+    name?: string | null;
+    content?: Array<ToolCallContent> | null;
+    locations?: Array<ToolCallLocation> | null;
+    rawInput?: unknown;
+    rawOutput?: unknown;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
 
 // @public
 export type ToolConcurrency = number | 'unbounded';
@@ -8094,6 +8742,9 @@ export type ToolFailureClass = 'bad-input' | 'timeout' | 'missing-capability' | 
 
 // @public
 export type ToolInput<T extends DefinedTool> = InferSchemaOutput<T['input']>;
+
+// @public (undocumented)
+type ToolKind = 'read' | 'edit' | 'delete' | 'move' | 'search' | 'execute' | 'think' | 'fetch' | 'switch_mode' | 'other';
 
 // @public
 export interface ToolMetadata {
@@ -8396,6 +9047,14 @@ export interface UIMessagePartLike {
     url?: string;
 }
 
+// @public (undocumented)
+type UnstructuredCommandInput = {
+    hint: string;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 export type UnsupportedFiles = 'error' | 'text-note';
 
@@ -8420,6 +9079,16 @@ export interface Usage {
     reasoningTokens?: number;
     totalTokens: number;
 }
+
+// @public (undocumented)
+type UsageUpdate = {
+    used: number;
+    size: number;
+    cost?: Cost | null;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
 
 // @public
 export function validateWorkspaceVerificationProfile(profile: WorkspaceVerificationProfile): void;

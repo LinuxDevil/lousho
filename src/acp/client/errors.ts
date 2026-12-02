@@ -4,6 +4,7 @@ export type AcpClientErrorCode =
   | 'spawn_failed'
   | 'startup_timeout'
   | 'request_timeout'
+  | 'turn_timeout'
   | 'unsupported_protocol'
   | 'unsupported'
   | 'busy'

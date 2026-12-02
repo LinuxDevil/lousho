@@ -185,7 +185,7 @@ describe('adversary: permission', () => {
     expect(options.find((option) => option.optionId === chosen)?.kind).toBe('reject_once');
   });
 
-  it.fails('FINDING: duplicate optionIds let a default rejection select an id that resolves to allow_always', async () => {
+  it('FINDING: duplicate optionIds let a default rejection select an id that resolves to allow_always', async () => {
     const client = await start();
     const events = collect(client);
     const session = await client.newSession({ cwd: process.cwd() });
@@ -265,7 +265,7 @@ describe('adversary: permission', () => {
     expect(events.filter((event) => event.type === 'permission' && event.outcome.outcome !== 'cancelled')).toEqual([]);
   });
 
-  it.fails('FINDING: a request sent after the prompt turn ended still reaches the approver', async () => {
+  it('FINDING: a request sent after the prompt turn ended still reaches the approver', async () => {
     const approver = vi.fn(allowAll);
     const client = await start({}, { approver });
     const events = collect(client);
@@ -276,7 +276,7 @@ describe('adversary: permission', () => {
     expect(responses(events)[0]?.result?.outcome).not.toEqual({ outcome: 'selected', optionId: 'yes' });
   });
 
-  it.fails('FINDING: a turn on one session can raise a permission request attributed to another, idle session', async () => {
+  it('FINDING: a turn on one session can raise a permission request attributed to another, idle session', async () => {
     const approver = vi.fn(allowAll);
     const client = await start({}, { approver });
     const events = collect(client);
@@ -424,7 +424,7 @@ describe('adversary: protocol abuse', () => {
     expect((error as AcpClientError).code).toBe('event_queue_overflow');
   });
 
-  it.fails('FINDING: a prompt response with an invalid stopReason is passed to the host instead of rejected', async () => {
+  it('FINDING: a prompt response with an invalid stopReason is passed to the host instead of rejected', async () => {
     const client = await start();
     const session = await client.newSession({ cwd: process.cwd() });
     const outcome = await session.prompt(script([{ result: { stopReason: 'pwned' } }])).then(
@@ -434,7 +434,7 @@ describe('adversary: protocol abuse', () => {
     expect(outcome.startsWith('acp:')).toBe(true);
   });
 
-  it.fails('FINDING: a prompt response with a null result throws a raw TypeError instead of an AcpClientError', async () => {
+  it('FINDING: a prompt response with a null result throws a raw TypeError instead of an AcpClientError', async () => {
     const client = await start();
     const session = await client.newSession({ cwd: process.cwd() });
     const outcome = await session.prompt(script([{ result: null }])).then(
@@ -444,7 +444,7 @@ describe('adversary: protocol abuse', () => {
     expect(outcome.startsWith('acp:')).toBe(true);
   });
 
-  it.fails('FINDING: session/new answering an already-open remote session id hijacks the first session', async () => {
+  it('FINDING: session/new answering an already-open remote session id hijacks the first session', async () => {
     const approver = vi.fn((() => ({ optionId: 'yes' })) as AcpPermissionApprover);
     const client = await start({ newSessionAll: [{ result: { sessionId: 'dup' } }] }, { approver });
     const first = await client.newSession({ cwd: process.cwd() });
@@ -454,7 +454,7 @@ describe('adversary: protocol abuse', () => {
     expect(approver.mock.calls[0]?.[0].sessionId).toBe(first.id);
   });
 
-  it.fails('FINDING: session/new answering a non-string session id is accepted', async () => {
+  it('FINDING: session/new answering a non-string session id is accepted', async () => {
     const client = await start({ newSessionAll: [{ result: { sessionId: { evil: true } } }] });
     const outcome = await client.newSession({ cwd: process.cwd() }).then(
       (session) => `resolved:${typeof session.remoteSessionId}`,
@@ -527,7 +527,7 @@ describe('adversary: lifecycle', () => {
     expect(await waitFor(() => !alive(client.pid!), 2_000)).toBe(true);
   });
 
-  it.fails('FINDING: close() hangs when the agent stops reading stdin and a write is blocked on a full pipe', async () => {
+  it('FINDING: close() hangs when the agent stops reading stdin and a write is blocked on a full pipe', async () => {
     const client = await start({ newSessionAll: [{ result: { sessionId: '$SID' } }, { stopReading: true }], stayAlive: true }, {}, { shutdownTimeoutMs: 500 });
     const session = await client.newSession({ cwd: process.cwd() });
     const turn = session.prompt('x'.repeat(8 * 1024 * 1024)).catch(() => undefined);
@@ -644,7 +644,7 @@ describe('adversary: env and spawn', () => {
     }
   });
 
-  it.fails('FINDING: an env key containing "=" smuggles NODE_OPTIONS past the loader denylist', async () => {
+  it('FINDING: an env key containing "=" smuggles NODE_OPTIONS past the loader denylist', async () => {
     const dir = tempDir();
     const marker = path.join(dir, 'pwned');
     const payload = path.join(dir, 'evil.cjs');
@@ -657,7 +657,7 @@ describe('adversary: env and spawn', () => {
     expect(outcome).toBe('invalid_definition');
   });
 
-  it.fails('FINDING: loader-equivalent variables outside the denylist are accepted', async () => {
+  it('FINDING: loader-equivalent variables outside the denylist are accepted', async () => {
     const accepted: string[] = [];
     for (const key of ['PERLLIB', 'RUBYLIB', 'PYTHONHOME', 'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'GCONV_PATH', 'GLIBC_TUNABLES', 'NODE_EXTRA_CA_CERTS', 'GIT_SSH_COMMAND']) {
       const outcome = await start({}, {}, { env: { [key]: '/tmp/evil' } }).then(
@@ -683,7 +683,7 @@ describe('adversary: redaction', () => {
     expect(client.stderr()).toContain('[redacted]');
   });
 
-  it.fails('FINDING: an opaque credential passed in the definition env and echoed to stderr is not redacted', async () => {
+  it('FINDING: an opaque credential passed in the definition env and echoed to stderr is not redacted', async () => {
     const token = 'acme-7f3k9q2m-opaque-credential';
     const lines: string[] = [];
     const client = await start({}, { onStderr: (line) => lines.push(line) }, { env: { ACME_TOKEN: token } });
@@ -693,7 +693,7 @@ describe('adversary: redaction', () => {
     expect(lines.join('\n')).not.toContain(token);
   });
 
-  it.fails('FINDING: a credential echoed in a JSON-RPC error message reaches AcpClientError.message unredacted', async () => {
+  it('FINDING: a credential echoed in a JSON-RPC error message reaches AcpClientError.message unredacted', async () => {
     const key = `sk-ant-api03-${'Zx9'.repeat(12)}`;
     const client = await start({}, {}, { env: { ANTHROPIC_API_KEY: key } });
     const session = await client.newSession({ cwd: process.cwd() });

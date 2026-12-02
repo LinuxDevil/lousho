@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
 import { scrubSecrets } from '../../execution/scrubSecrets';
-import { commandEnv } from '../../security/commandEnv';
+import { commandEnv, refusedEnvName } from '../../security/commandEnv';
 import { AcpClientError } from './errors';
 
 /** A trusted external ACP agent: how to spawn it and its deadlines. */
@@ -22,13 +22,12 @@ export type AcpAgentDefinition = {
   requestTimeoutMs: number;
   /** Grace period on close before the process group is killed. */
   shutdownTimeoutMs: number;
-  /** Optional deadline for one prompt turn; it sends `session/cancel` when it expires. */
+  /** Optional deadline for one prompt turn; on expiry it rejects with `turn_timeout`, sends `session/cancel` and stops the agent if the turn has not ended `shutdownTimeoutMs` later. */
   turnTimeoutMs?: number;
 };
 
 type Host = { env: Readonly<Record<string, string | undefined>>; platform: string };
 
-const LOADER_ENV = /^(?:LD_|DYLD_)|^(?:NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONSTARTUP|PERL5OPT|PERL5LIB|RUBYOPT|BASH_ENV|ENV)$/i;
 const HOST_ENV = ['PATH', 'HOME'];
 const WINDOWS_HOST_ENV = ['USERPROFILE', 'SystemRoot', 'SystemDrive', 'ComSpec', 'PATHEXT', 'WINDIR'];
 
@@ -58,36 +57,88 @@ export function validateDefinition(definition: AcpAgentDefinition): void {
 
 export function agentEnv(env: Readonly<Record<string, string>> | undefined, host: Host = { env: process.env, platform: process.platform }): Record<string, string> {
   for (const key of Object.keys(env ?? {})) {
-    if (LOADER_ENV.test(key)) throw invalid(`ACP agent env cannot set '${key}'.`);
+    if (refusedEnvName(key)) throw invalid(`ACP agent env cannot set '${JSON.stringify(key).slice(1, -1)}'.`);
   }
   const names = host.platform === 'win32' ? [...HOST_ENV, ...WINDOWS_HOST_ENV] : HOST_ENV;
   return commandEnv({ env: env ? { ...env } : undefined, inheritEnv: names }, { base: false, host });
+}
+
+const MIN_SECRET_VALUE = 8;
+const TRUNCATED = '[truncated]';
+const PREFIX_WORDS = 2;
+
+export function secretRedactor(env: Readonly<Record<string, string>> | undefined): (text: string) => string {
+  const values = [...new Set(Object.values(env ?? {}).filter((value) => value.length >= MIN_SECRET_VALUE))].sort((a, b) => b.length - a.length);
+  return (text) => scrubSecrets(values.reduce((out, value) => out.split(value).join('[redacted]'), text));
+}
+
+function isSpace(char: string): boolean {
+  return char === ' ' || char === '\t' || char === '\r' || char === '\n' || char === '\f' || char === '\v';
+}
+
+function runStart(text: string, end: number): number {
+  let index = end;
+  while (index > 0 && !isSpace(text[index - 1]!)) index -= 1;
+  return index;
+}
+
+function spaceStart(text: string, end: number): number {
+  let index = end;
+  while (index > 0 && isSpace(text[index - 1]!)) index -= 1;
+  return index;
 }
 
 export class StderrCapture {
   private readonly lines: string[] = [];
   private partial = '';
   private size = 0;
+  private skipping = false;
 
   constructor(
     private readonly maxChars: number,
-    private readonly onLine?: (line: string) => void
+    private readonly onLine?: (line: string) => void,
+    private readonly redact: (text: string) => string = scrubSecrets
   ) {}
 
   push(chunk: string): void {
-    this.partial += chunk;
+    let data = chunk;
+    if (this.skipping) {
+      const end = data.search(/\s/);
+      if (end < 0) return;
+      this.skipping = false;
+      data = data.slice(end);
+    }
+    this.partial += data;
     const parts = this.partial.split('\n');
     this.partial = parts.pop() ?? '';
-    for (const line of parts) this.add(scrubSecrets(line));
-    if (this.partial.length > this.maxChars) {
-      this.add(scrubSecrets(this.partial));
-      this.partial = '';
-    }
+    for (const line of parts) this.add(this.redact(line));
+    if (this.partial.length > this.maxChars) this.overflow();
   }
 
   text(): string {
-    const all = [...this.lines, ...(this.partial ? [scrubSecrets(this.partial)] : [])].join('\n');
+    const all = [...this.lines, ...(this.partial ? [this.redact(this.partial)] : [])].join('\n');
     return all.length > this.maxChars ? all.slice(-this.maxChars) : all;
+  }
+
+  private overflow(): void {
+    const keep = Math.floor(this.maxChars / 2);
+    const { partial } = this;
+    const last = runStart(partial, partial.length);
+    if (partial.length - last > keep) {
+      const head = `${this.redact(partial.slice(0, last))}${TRUNCATED}`;
+      this.skipping = true;
+      this.partial = '';
+      this.add(head);
+      return;
+    }
+    let cut = last;
+    for (let word = 0; word < PREFIX_WORDS && cut > 0; word += 1) {
+      const before = runStart(partial, spaceStart(partial, cut));
+      if (partial.length - before > keep) break;
+      cut = before;
+    }
+    this.partial = partial.slice(cut);
+    this.add(this.redact(partial.slice(0, cut)));
   }
 
   private add(line: string): void {
@@ -154,7 +205,7 @@ export async function spawnAgent(
     detached: process.platform !== 'win32',
     windowsHide: true,
   });
-  const stderr = new StderrCapture(options.maxStderrChars, options.onStderr);
+  const stderr = new StderrCapture(options.maxStderrChars, options.onStderr, secretRedactor(definition.env));
   let status: ExitStatus | undefined;
   const stderrEnded = new Promise<void>((resolve) => {
     child.stderr!.once('close', resolve);

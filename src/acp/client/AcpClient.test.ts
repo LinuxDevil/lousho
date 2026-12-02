@@ -296,6 +296,53 @@ describe('AcpClient cancellation and close', () => {
     expect(client.state).toBe('closed');
   });
 
+  it('closes within the shutdown deadline when the agent stops reading its stdin', async () => {
+    const client = await start('deaf', {}, { shutdownTimeoutMs: 500 });
+    const session = await client.newSession({ cwd: process.cwd() });
+    const agentPid = client.pid!;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const turnError = rejection(session.prompt('x'.repeat(4 * 1024 * 1024)));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const started = Date.now();
+    const closed = await Promise.race([client.close().then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 4_000))]);
+    expect(closed).toBe(true);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect((await turnError).code).toBe('closed');
+    expect(await waitFor(() => !alive(agentPid), 1_000)).toBe(true);
+  });
+
+  it('keeps a timed-out turn busy until the agent answers it (turn_timeout)', async () => {
+    const client = await start('stubborn', {}, { turnTimeoutMs: 200, shutdownTimeoutMs: 3_000 });
+    const session = await client.newSession({ cwd: process.cwd() });
+    const error = await rejection(session.prompt('wait'));
+    expect(error.code).toBe('turn_timeout');
+    expect(error.method).toBe('session/prompt');
+    expect((await rejection(session.prompt('hello'))).code).toBe('busy');
+    expect(await waitFor(() => client.stderr().includes('method session/cancel'), 2_000)).toBe(true);
+    expect(count(client.stderr(), 'method session/prompt')).toBe(1);
+    expect(client.state).toBe('ready');
+  });
+
+  it('stops an agent that does not end a timed-out turn within the grace period', async () => {
+    const client = await start('stubborn', {}, { turnTimeoutMs: 200, shutdownTimeoutMs: 300 });
+    const session = await client.newSession({ cwd: process.cwd() });
+    const agentPid = client.pid!;
+    expect((await rejection(session.prompt('wait'))).code).toBe('turn_timeout');
+    expect(await waitFor(() => client.state === 'closed' && !alive(agentPid), 3_000)).toBe(true);
+    expect((await rejection(session.prompt('hello'))).code).toBe('turn_timeout');
+    expect(count(client.stderr(), 'method session/prompt')).toBe(1);
+  });
+
+  it('frees a timed-out session once the agent answers the cancel', async () => {
+    const client = await start('normal', {}, { turnTimeoutMs: 200 });
+    const session = await client.newSession({ cwd: process.cwd() });
+    const events = collect(client);
+    expect((await rejection(session.prompt('wait'))).code).toBe('turn_timeout');
+    expect(await waitFor(() => events.some((event) => event.type === 'stop' && event.stopReason === 'cancelled'), 2_000)).toBe(true);
+    await expect(session.prompt('hello')).resolves.toMatchObject({ stopReason: 'end_turn' });
+    expect(client.state).toBe('ready');
+  });
+
   it('closes a cooperative agent promptly', async () => {
     const client = await start();
     const session = await client.newSession({ cwd: process.cwd() });
@@ -355,6 +402,27 @@ describe('AcpClient process failure', () => {
     const error = await rejection(session.prompt('exit-mid-approval'));
     expect(error.code).toBe('process_exited');
     expect(error.exitCode).toBe(9);
+    expect(approverSignal?.aborted).toBe(true);
+  });
+
+  it('settles a prompt and aborts the approver when the agent exits while a detached grandchild holds its stdout', async () => {
+    let approverSignal: AbortSignal | undefined;
+    const client = await start('normal', {
+      approver: (_request, signal) => {
+        approverSignal = signal;
+        return new Promise(() => {});
+      },
+    });
+    const events = collect(client);
+    const session = await client.newSession({ cwd: process.cwd() });
+    const started = Date.now();
+    const error = await rejection(session.prompt('orphan-stdout'));
+    const orphan = Number(texts(events).find((text) => text.startsWith('orphan:'))!.slice(7));
+    pids.push(orphan);
+    expect(alive(orphan)).toBe(true);
+    expect(error.code).toBe('process_exited');
+    expect(error.exitCode).toBe(5);
+    expect(Date.now() - started).toBeLessThan(3_000);
     expect(approverSignal?.aborted).toBe(true);
   });
 

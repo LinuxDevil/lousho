@@ -1,14 +1,9 @@
 import type {
-  AgentCapabilities,
-  AuthMethod,
   ClientConnection,
-  ContentBlock,
-  Implementation,
   InitializeRequest,
   InitializeResponse,
   LoadSessionRequest,
   LoadSessionResponse,
-  McpServer,
   NewSessionRequest,
   NewSessionResponse,
   PromptRequest,
@@ -16,14 +11,14 @@ import type {
   RequestPermissionRequest,
   RequestPermissionResponse,
   SessionNotification,
-  StopReason,
 } from '@agentclientprotocol/sdk';
 import { randomUUID } from 'node:crypto';
 import { VERSION } from '../../version';
 import { AcpClientError, type AcpClientErrorCode } from './errors';
 import { EventHub, normalizeUpdate, type AcpClientEvent, type AcpClientEventsOptions } from './events';
-import { permissionOutcome, type AcpPermissionApprover, type AcpPermissionDecision } from './permission';
-import { spawnAgent, validateDefinition, type AcpAgentDefinition, type AgentProcess, type ExitStatus } from './supervisor';
+import type { AgentCapabilities, AuthMethod, ContentBlock, Implementation, McpServer, StopReason } from './protocol';
+import { permissionOutcome, uniqueOptionIds, type AcpPermissionApprover, type AcpPermissionDecision } from './permission';
+import { secretRedactor, spawnAgent, validateDefinition, type AcpAgentDefinition, type AgentProcess, type ExitStatus } from './supervisor';
 
 export type { AcpAgentDefinition } from './supervisor';
 
@@ -84,8 +79,6 @@ type SessionState = {
   approvals: Set<AbortController>;
 };
 
-type Pending = { method: string; fail(error: AcpClientError): void };
-
 type RequestMap = {
   initialize: [InitializeRequest, InitializeResponse];
   'session/new': [NewSessionRequest, NewSessionResponse];
@@ -95,6 +88,7 @@ type RequestMap = {
 
 const DEFAULTS = { maxFrameBytes: 16 * 1024 * 1024, maxStderrChars: 64 * 1024, maxPendingPermissions: 16 };
 const CLOSE_SETTLE_MS = 1_000;
+const STOP_REASONS: ReadonlySet<string> = new Set<StopReason>(['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled']);
 
 async function within(work: Promise<unknown>, ms: number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -121,7 +115,6 @@ function aborted(signal: AbortSignal): Promise<void> {
 export class AcpClient {
   private negotiated: InitializeResponse = { protocolVersion: 0 };
   private readonly hub = new EventHub();
-  private readonly pending = new Set<Pending>();
   private readonly sessions = new Map<string, SessionState>();
   private readonly byRemote = new Map<string, SessionState>();
   private readonly limits: typeof DEFAULTS;
@@ -132,6 +125,7 @@ export class AcpClient {
   private closing: Promise<void> | undefined;
   private terminated: Promise<void> | undefined;
   private pendingApprovals = 0;
+  private readonly redact: (text: string) => string;
 
   private constructor(
     private readonly definition: AcpAgentDefinition,
@@ -141,6 +135,7 @@ export class AcpClient {
     limits: typeof DEFAULTS
   ) {
     this.limits = limits;
+    this.redact = secretRedactor(definition.env);
     const app = sdk
       .client({ name: options.clientInfo?.name ?? 'lousho' })
       .onRequest(sdk.methods.client.session.requestPermission, ({ params, signal }) => this.handlePermission(params, signal))
@@ -226,7 +221,10 @@ export class AcpClient {
   async newSession(params: { cwd: string; mcpServers?: McpServer[] }): Promise<AcpRemoteSession> {
     const method = this.sdk.methods.agent.session.new;
     const response = await this.call(method, { cwd: params.cwd, mcpServers: params.mcpServers ?? [] }, this.definition.requestTimeoutMs);
-    return this.attach(this.register(response.sessionId));
+    const remoteId: unknown = (response as Partial<NewSessionResponse> | null)?.sessionId;
+    if (typeof remoteId !== 'string' || !remoteId) throw this.error('protocol_error', `ACP agent '${this.agentId}' answered ${method} without a session id.`, method);
+    if (this.byRemote.has(remoteId)) throw this.error('protocol_error', `ACP agent '${this.agentId}' answered ${method} with the already open session '${remoteId}'.`, method);
+    return this.attach(this.register(remoteId));
   }
 
   /** Loads an existing agent session (`session/load`); only when the agent advertises `loadSession`. */
@@ -246,7 +244,7 @@ export class AcpClient {
     return this.attach(state);
   }
 
-  /** Cancels active turns, waits up to `shutdownTimeoutMs`, then kills the agent's process group. */
+  /** Cancels active turns, waits up to `shutdownTimeoutMs`, then kills the agent's process group; a detached (setsid) grandchild survives. */
   close(): Promise<void> {
     this.closing ??= this.shutdown();
     return this.closing;
@@ -256,7 +254,7 @@ export class AcpClient {
     const deadline = Date.now() + this.definition.shutdownTimeoutMs;
     if (!this.failure) {
       const turns = [...this.sessions.values()].flatMap((state) => (state.turn ? [state] : []));
-      await Promise.all(turns.map((state) => this.cancelSession(state)));
+      await within(Promise.all(turns.map((state) => this.cancelSession(state))), deadline - Date.now());
       await within(Promise.race([Promise.allSettled(turns.map((state) => state.turn)), this.failedSignal]), deadline - Date.now());
     }
     this.fail(this.error('closed', `ACP client for '${this.agentId}' was closed.`));
@@ -323,19 +321,67 @@ export class AcpClient {
     const blocks: ContentBlock[] = typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt;
     state.cancelled = false;
     const onAbort = () => void this.cancelSession(state);
-    const turn = this.call(method, { sessionId: state.remoteId, prompt: blocks }, this.definition.turnTimeoutMs, 'request_timeout', () => onAbort());
-    state.turn = turn;
+    const request = this.call(method, { sessionId: state.remoteId, prompt: blocks }, undefined).then((response) => this.stopReason(response, method));
+    state.turn = request;
+    void request.then(
+      (stopReason) => this.endTurn(state, request, stopReason),
+      () => this.endTurn(state, request)
+    );
     if (signal?.aborted) onAbort();
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      const response = await turn;
-      await nextTick();
-      this.hub.emit({ type: 'stop', stopReason: response.stopReason, sessionId: state.id, remoteSessionId: state.remoteId });
-      return { stopReason: response.stopReason, sessionId: state.id, remoteSessionId: state.remoteId };
+      const stopReason = await this.turnDeadline(state, request);
+      return { stopReason, sessionId: state.id, remoteSessionId: state.remoteId };
     } finally {
       signal?.removeEventListener('abort', onAbort);
-      state.turn = undefined;
     }
+  }
+
+  private stopReason(response: PromptResponse | null, method: string): StopReason {
+    const stopReason: unknown = response?.stopReason;
+    if (typeof stopReason === 'string' && STOP_REASONS.has(stopReason)) return stopReason as StopReason;
+    throw this.error('protocol_error', `ACP agent '${this.agentId}' answered ${method} without a valid stop reason.`, method);
+  }
+
+  private async endTurn(state: SessionState, request: Promise<unknown>, stopReason?: StopReason): Promise<void> {
+    if (stopReason) {
+      await nextTick();
+      this.hub.emit({ type: 'stop', stopReason, sessionId: state.id, remoteSessionId: state.remoteId });
+    }
+    if (state.turn === request) state.turn = undefined;
+  }
+
+  private turnDeadline(state: SessionState, request: Promise<StopReason>): Promise<StopReason> {
+    const timeoutMs = this.definition.turnTimeoutMs;
+    if (timeoutMs === undefined) return request.then(async (stopReason) => (await nextTick(), stopReason));
+    const method = this.sdk.methods.agent.session.prompt;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        void this.cancelSession(state);
+        reject(this.error('turn_timeout', `ACP agent '${this.agentId}' did not finish ${method} within ${timeoutMs} ms; the turn was cancelled.`, method));
+        void this.reapTurn(state, request, method);
+      }, timeoutMs);
+      request.then(
+        async (stopReason) => {
+          clearTimeout(timer);
+          await nextTick();
+          resolve(stopReason);
+        },
+        (error: unknown) => {
+          clearTimeout(timer);
+          reject(error);
+        }
+      );
+    });
+  }
+
+  private async reapTurn(state: SessionState, request: Promise<unknown>, method: string): Promise<void> {
+    const graceMs = this.definition.shutdownTimeoutMs;
+    let settled = false;
+    await within(request.finally(() => (settled = true)), graceMs);
+    if (settled || state.turn !== request || this.failure || this.closing) return;
+    this.fail(this.error('turn_timeout', `ACP agent '${this.agentId}' did not end a timed-out turn within ${graceMs} ms of session/cancel and was stopped.`, method, { stderr: this.stderr() }));
+    await this.terminate(0);
   }
 
   private async cancelSession(state: SessionState): Promise<void> {
@@ -349,25 +395,20 @@ export class AcpClient {
     method: Method,
     params: RequestMap[Method][0],
     timeoutMs: number | undefined,
-    timeoutCode: AcpClientErrorCode = 'request_timeout',
-    onTimeout?: () => void
+    timeoutCode: AcpClientErrorCode = 'request_timeout'
   ): Promise<RequestMap[Method][1]> {
     if (this.failure) return Promise.reject(this.failure);
     return new Promise((resolve, reject) => {
       let done = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const entry: Pending = { method, fail: (error) => finish(() => reject(error)) };
       const finish = (settle: () => void) => {
         if (done) return;
         done = true;
         if (timer) clearTimeout(timer);
-        this.pending.delete(entry);
         settle();
       };
-      this.pending.add(entry);
       if (timeoutMs !== undefined) {
         timer = setTimeout(() => {
-          onTimeout?.();
           finish(() => reject(this.error(timeoutCode, `ACP agent '${this.agentId}' did not answer ${method} within ${timeoutMs} ms.`, method)));
         }, timeoutMs);
       }
@@ -376,7 +417,7 @@ export class AcpClient {
         (value) => finish(() => resolve(value)),
         (error: unknown) => {
           if (error instanceof this.sdk.RequestError) {
-            finish(() => reject(this.error('remote_error', `ACP agent '${this.agentId}' failed ${method}: ${error.message}`, method, { rpcCode: error.code, cause: error })));
+            finish(() => reject(this.error('remote_error', `ACP agent '${this.agentId}' failed ${method}: ${this.redact(error.message)}`, method, { rpcCode: error.code })));
             return;
           }
           void this.settledFailure(error, method).then((failure) => finish(() => reject(failure)));
@@ -406,7 +447,7 @@ export class AcpClient {
   private async handlePermission(params: RequestPermissionRequest, requestSignal: AbortSignal): Promise<RequestPermissionResponse> {
     const state = this.byRemote.get(params.sessionId);
     if (!state) throw this.sdk.RequestError.sessionNotFound(params.sessionId);
-    if (state.cancelled || this.failure || this.closing) return this.answer(state, params, { outcome: 'cancelled' });
+    if (!state.turn || state.cancelled || this.failure || this.closing || !uniqueOptionIds(params.options)) return this.answer(state, params, { outcome: 'cancelled' });
     if (this.pendingApprovals >= this.limits.maxPendingPermissions) {
       throw this.sdk.RequestError.internalError(undefined, `More than ${this.limits.maxPendingPermissions} permission requests are pending.`);
     }
@@ -467,10 +508,6 @@ export class AcpClient {
     if (this.failure) return;
     this.failure = error;
     this.failed();
-    for (const state of this.sessions.values()) {
-      for (const controller of state.approvals) controller.abort();
-    }
-    for (const entry of [...this.pending]) entry.fail(this.withMethod(error, entry.method));
     this.hub.close();
   }
 

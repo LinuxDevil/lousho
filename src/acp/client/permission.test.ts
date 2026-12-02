@@ -45,4 +45,13 @@ describe('permissionOutcome', () => {
   it('ignores malformed decisions', () => {
     expect(permissionOutcome(options, { optionId: 42 } as unknown as { optionId: string })).toEqual({ outcome: 'selected', optionId: 'no' });
   });
+
+  it('cancels when option ids repeat, whatever the decision', () => {
+    const twins: PermissionOption[] = [
+      { optionId: 'go', name: 'Always allow', kind: 'allow_always' },
+      { optionId: 'go', name: 'Reject', kind: 'reject_once' },
+    ];
+    expect(permissionOutcome(twins, undefined)).toEqual({ outcome: 'cancelled' });
+    expect(permissionOutcome(twins, { kind: 'reject_once' })).toEqual({ outcome: 'cancelled' });
+  });
 });

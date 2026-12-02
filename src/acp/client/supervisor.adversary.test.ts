@@ -28,7 +28,7 @@ describe('adversary: stderr capture', () => {
     expect(leaked(capture.text())).toBe(false);
   });
 
-  it.fails('FINDING: a secret straddling the maxStderrChars flush of a newline-free line leaks in two unredacted halves', () => {
+  it('FINDING: a secret straddling the maxStderrChars flush of a newline-free line leaks in two unredacted halves', () => {
     const lines: string[] = [];
     const capture = new StderrCapture(100, (line) => lines.push(line));
     capture.push(`${'x'.repeat(95)}${KEY.slice(0, 17)}`);
@@ -80,7 +80,7 @@ describe('adversary: agent env', () => {
     expect(() => validateDefinition(base({ env: { A: 1 as unknown as string } }))).toThrow(AcpClientError);
   });
 
-  it.fails('FINDING: env keys containing "=" or NUL pass validation', () => {
+  it('FINDING: env keys containing "=" or NUL pass validation', () => {
     for (const key of ['NODE_OPTIONS=--require', 'PATH=/evil:', 'A\u0000B']) {
       expect(() => validateDefinition(base({ env: { [key]: 'x' } }))).toThrow(AcpClientError);
     }

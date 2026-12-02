@@ -23,7 +23,22 @@ describe('agentEnv', () => {
     expect(agentEnv({ FOO: 'bar' }, host)).toEqual({ PATH: '/usr/bin', HOME: '/home/me', FOO: 'bar' });
   });
 
-  it.each(['LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'NODE_OPTIONS', 'node_options', 'NODE_PATH', 'PYTHONPATH', 'BASH_ENV'])(
+  it.each([
+    'LD_PRELOAD',
+    'LD_LIBRARY_PATH',
+    'DYLD_INSERT_LIBRARIES',
+    'NODE_OPTIONS',
+    'node_options',
+    'NODE_PATH',
+    'PYTHONPATH',
+    'BASH_ENV',
+    'JAVA_TOOL_OPTIONS',
+    '_JAVA_OPTIONS',
+    'PYTHONHOME',
+    'RUBYLIB',
+    'PERLLIB',
+    'BASH_FUNC_ls%%',
+  ])(
     'refuses the code-loading key %s',
     (key) => {
       expect(codeOf(() => agentEnv({ [key]: 'x' }, host))).toBe('invalid_definition');
@@ -79,6 +94,29 @@ describe('StderrCapture', () => {
     capture.push('\nlast\n');
     expect(capture.text().length).toBeLessThanOrEqual(100);
     expect(capture.text().endsWith('last')).toBe(true);
+  });
+
+  it('redacts a secret that straddles the overflow boundary of a long line', () => {
+    const lines: string[] = [];
+    const capture = new StderrCapture(40, (line) => lines.push(line));
+    capture.push('aa bb cc dd ee ff gg hh ii jj Authorization: Bearer abcdefgh');
+    capture.push('ijklmnopqrstuvwxyz123456\nnext\n');
+    const all = `${capture.text()}\n${lines.join('\n')}`;
+    expect(all).not.toContain('abcdefgh');
+    expect(all).not.toContain('ijklmnop');
+    expect(all).toContain('Bearer [redacted]');
+    expect(capture.text().endsWith('next')).toBe(true);
+  });
+
+  it('drops an overlong token whose tail arrives after the overflow boundary', () => {
+    const lines: string[] = [];
+    const capture = new StderrCapture(40, (line) => lines.push(line));
+    capture.push(`x /sk-${'a1'.repeat(30)}`);
+    capture.push('b2b2b2b2b2 ok\n');
+    const all = `${capture.text()}\n${lines.join('\n')}`;
+    expect(all).not.toContain('a1a1');
+    expect(all).not.toContain('b2b2');
+    expect(all).toContain('ok');
   });
 
   it('survives a throwing line callback', () => {

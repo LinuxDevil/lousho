@@ -1,13 +1,5 @@
-import type {
-  ContentBlock,
-  PlanEntry,
-  RequestPermissionOutcome,
-  SessionNotification,
-  SessionUpdate,
-  StopReason,
-  ToolCall,
-  ToolCallUpdate,
-} from '@agentclientprotocol/sdk';
+import type { SessionNotification } from '@agentclientprotocol/sdk';
+import type { ContentBlock, PlanEntry, RequestPermissionOutcome, SessionUpdate, StopReason, ToolCall, ToolCallUpdate } from './protocol';
 import { AcpClientError } from './errors';
 
 /** A normalized event from an external ACP agent; `sessionId` is the local id, `remoteSessionId` the agent's. */

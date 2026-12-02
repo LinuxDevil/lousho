@@ -10,7 +10,7 @@ if (mode === 'exit-before-initialize') {
   process.exit(3);
 }
 
-if (mode === 'stubborn') {
+if (mode === 'stubborn' || mode === 'deaf') {
   process.on('SIGTERM', () => log('ignoring SIGTERM'));
   setInterval(() => {}, 1000);
 }
@@ -111,6 +111,14 @@ async function runPrompt(client, sessionId, text, state) {
       void askPermission(client, sessionId).catch(() => {});
       setTimeout(() => process.exit(9), 50);
       return new Promise(() => {});
+    case 'orphan-stdout': {
+      const orphan = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: ['ignore', 'inherit', 'ignore'], detached: true });
+      orphan.unref();
+      await say(client, sessionId, `orphan:${orphan.pid}`);
+      void askPermission(client, sessionId).catch(() => {});
+      setTimeout(() => process.exit(5), 100);
+      return new Promise(() => {});
+    }
     case 'wait':
       await say(client, sessionId, 'waiting');
       await untilCancelled(state);
@@ -170,6 +178,12 @@ const app = acp
     nextSession += 1;
     const sessionId = `remote-${nextSession}`;
     sessions.set(sessionId, { cancelled: false });
+    if (mode === 'deaf') {
+      setImmediate(() => {
+        process.stdin.resume = () => process.stdin;
+        process.stdin.pause();
+      });
+    }
     return { sessionId };
   })
   .onRequest(acp.methods.agent.session.load, async ({ params, client }) => {
@@ -202,5 +216,5 @@ const app = acp
 const connection = app.connect(acp.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)));
 void connection.closed.then(() => {
   log('connection closed');
-  if (mode !== 'stubborn') process.exit(0);
+  if (mode !== 'stubborn' && mode !== 'deaf') process.exit(0);
 });

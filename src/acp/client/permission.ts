@@ -1,4 +1,4 @@
-import type { PermissionOption, PermissionOptionKind, RequestPermissionOutcome, ToolCallUpdate } from '@agentclientprotocol/sdk';
+import type { PermissionOption, PermissionOptionKind, RequestPermissionOutcome, ToolCallUpdate } from './protocol';
 
 /** A `session/request_permission` call from an external ACP agent, as shown to the host approver. */
 export type AcpPermissionRequest = {
@@ -49,7 +49,12 @@ function rejection(options: readonly PermissionOption[]): RequestPermissionOutco
   return { outcome: 'cancelled' };
 }
 
+export function uniqueOptionIds(options: readonly PermissionOption[]): boolean {
+  return new Set(options.map((option) => option.optionId)).size === options.length;
+}
+
 export function permissionOutcome(options: readonly PermissionOption[], decision: AcpPermissionDecision | undefined): RequestPermissionOutcome {
+  if (!uniqueOptionIds(options)) return { outcome: 'cancelled' };
   if (!decision || typeof decision !== 'object') return rejection(options);
   if ('outcome' in decision && decision.outcome === 'cancelled') return { outcome: 'cancelled' };
   if ('optionId' in decision && typeof decision.optionId === 'string') {
