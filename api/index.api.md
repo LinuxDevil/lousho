@@ -28,6 +28,7 @@ interface AbortListenerSpec {
 // @public
 export interface AcpAgentFactory {
     factory: AgentFactory;
+    mcp?: SessionMcpPolicy;
 }
 
 // @public
@@ -346,6 +347,7 @@ export class AgentSession<TObject = unknown> {
 // @public
 export interface AgentSessionContext {
     lifetimeSignal: AbortSignal;
+    mcpTools?: Record<string, NamedToolDescriptor>;
     sessionId: string;
     workspace: {
         cwd: string;
@@ -1776,6 +1778,7 @@ export interface ConnectMcpOptions {
     logger?: Logger;
     onError?: 'throw' | 'skip';
     onToolsChanged?: (tools: Record<string, NamedToolDescriptor>) => void;
+    signal?: AbortSignal;
     tokens?: OAuthTokenStore;
 }
 
@@ -6766,6 +6769,14 @@ export interface SessionHistoryStep {
         result?: string;
     }>;
     turn: number;
+}
+
+// @public
+export interface SessionMcpPolicy {
+    localNetwork?: boolean;
+    reservedNames?: readonly string[];
+    stdio?: boolean;
+    workspaceExecutables?: boolean;
 }
 
 // @public

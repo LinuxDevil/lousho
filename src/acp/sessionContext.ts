@@ -1,4 +1,17 @@
 import type { SimpleAgent } from '../createAgent';
+import type { NamedToolDescriptor } from '../types';
+
+/** Which MCP servers listed by the client in `session/new` a factory-mode session may connect. */
+export interface SessionMcpPolicy {
+  /** Launch stdio servers the client lists; they run without a sandbox, with this process's authority. Default `false`. */
+  stdio?: boolean;
+  /** Allow HTTP servers on loopback, link-local or private addresses, and names that resolve to them. Default `false`. */
+  localNetwork?: boolean;
+  /** Allow stdio executables inside the session workspace, the temp directory or a world-writable directory. Default `false`. */
+  workspaceExecutables?: boolean;
+  /** MCP server names the agent configures itself; a client server cannot reuse one. */
+  reservedNames?: readonly string[];
+}
 
 /** The ACP session a dedicated agent is built for. */
 export interface AgentSessionContext {
@@ -13,6 +26,8 @@ export interface AgentSessionContext {
   };
   /** Aborted when the session ends. */
   lifetimeSignal: AbortSignal;
+  /** Tools of the session's own MCP servers, keyed `acp_<server>__<tool>`; their connections close with the session. */
+  mcpTools?: Record<string, NamedToolDescriptor>;
 }
 
 /** Builds the dedicated agent of one ACP session; the server owns it and closes it with the session. */
@@ -22,6 +37,8 @@ export type AgentFactory = (context: AgentSessionContext) => SimpleAgent | Promi
 export interface AcpAgentFactory {
   /** Builds each session's agent. */
   factory: AgentFactory;
+  /** Accept the MCP servers the client lists in `session/new`; without it they are refused. */
+  mcp?: SessionMcpPolicy;
 }
 
 export class OwnedResources {

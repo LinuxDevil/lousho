@@ -471,6 +471,7 @@ export interface ConnectMcpOptions {
     logger?: Logger;
     onError?: 'throw' | 'skip';
     onToolsChanged?: (tools: Record<string, NamedToolDescriptor>) => void;
+    signal?: AbortSignal;
     tokens?: OAuthTokenStore;
 }
 

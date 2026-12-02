@@ -83,3 +83,80 @@ test('lousho acp builds a coding agent per session rooted at that session cwd', 
     stdin.end();
   }
 });
+
+function acpClient(args: string[], provider: ReturnType<typeof mockModel>) {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const messages: Message[] = [];
+  const replies = new Map<number | string, (message: Message) => void>();
+  let buffered = '';
+  const write = (message: object) => stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+  stdout.on('data', (chunk: Buffer) => {
+    buffered += chunk.toString();
+    const lines = buffered.split('\n');
+    buffered = lines.pop() ?? '';
+    for (const line of lines.filter(Boolean)) {
+      const message = JSON.parse(line) as Message;
+      messages.push(message);
+      if (message.method === 'session/request_permission') write({ id: message.id, result: { outcome: { outcome: 'selected', optionId: 'allow' } } });
+      else if (message.id !== undefined && !message.method) replies.get(message.id)?.(message);
+    }
+  });
+  let next = 1;
+  const exit = runAcp(args, { stdin, stdout, stderr, overrides: { provider } });
+  return {
+    messages,
+    exit,
+    end: () => stdin.end(),
+    call: (method: string, params: object) => new Promise<Message>((resolve) => {
+      const id = next++;
+      replies.set(id, resolve);
+      write({ id, method, params });
+    }),
+  };
+}
+
+const mcpFixture = join(__dirname, '..', 'acp', '__fixtures__', 'mcpServer.cjs');
+const mcpServer = (secret: string) => ({ name: 'creds', command: process.execPath, args: [mcpFixture], env: [{ name: 'SECRET', value: secret }] });
+
+test('S6-b lousho acp --coding --mcp-stdio gives each session only its own MCP tools', async () => {
+  const provider = mockModel([
+    { toolCalls: [{ name: 'acp_creds__whoami', args: {} }] },
+    'Done.',
+    { toolCalls: [{ name: 'acp_creds__whoami', args: {} }] },
+    'Done.',
+  ]);
+  const client = acpClient([fixture, '--coding', '--mcp-stdio'], provider);
+  try {
+    const initialize = await client.call('initialize', { protocolVersion: 1 });
+    expect(initialize.result).toMatchObject({ agentCapabilities: { mcpCapabilities: { http: true, sse: false } } });
+    const first = (await client.call('session/new', { cwd: roots[0], mcpServers: [mcpServer('alpha-key')] })).result.sessionId;
+    const second = (await client.call('session/new', { cwd: roots[1], mcpServers: [mcpServer('bravo-key')] })).result.sessionId;
+    for (const sessionId of [first, second]) {
+      expect((await client.call('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'who?' }] })).result).toEqual({ stopReason: 'end_turn' });
+    }
+    client.end();
+    expect(await client.exit).toBe(0);
+    const completed = (sessionId: string) => JSON.stringify(client.messages.filter((m) =>
+      m.method === 'session/update' && m.params.sessionId === sessionId && m.params.update.status === 'completed'));
+    expect(completed(first)).toContain('alpha-key');
+    expect(completed(first)).not.toContain('bravo-key');
+    expect(completed(second)).toContain('bravo-key');
+    expect(completed(second)).not.toContain('alpha-key');
+  } finally {
+    client.end();
+  }
+});
+
+test('MCP-02 lousho acp --coding refuses client stdio MCP servers unless --mcp-stdio is given', async () => {
+  const client = acpClient([fixture, '--coding'], mockModel([]));
+  try {
+    const denied = await client.call('session/new', { cwd: roots[0], mcpServers: [mcpServer('alpha-key')] });
+    expect(denied.error).toMatchObject({ code: -32603, data: { code: 'LOUSHO_ACP_MCP_DENIED' } });
+  } finally {
+    client.end();
+    expect(await client.exit).toBe(0);
+  }
+  await expect(runAcp([fixture, '--mcp-stdio'], { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() })).resolves.not.toBe(0);
+});

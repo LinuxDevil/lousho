@@ -18,7 +18,7 @@ import { withConsoleOnStderr } from '../utils/consoleOnStderr';
 import { exitCodeFor, parseCommand, stringValue, usageError, type CommandSpec } from './args';
 import { buildAgent } from './chat';
 
-const USAGE = 'Usage: lousho acp <spec.yaml|spec.json|agent-dir|agent.ts> [--model provider/model] [--verify <profile.json>] [--coding]';
+const USAGE = 'Usage: lousho acp <spec.yaml|spec.json|agent-dir|agent.ts> [--model provider/model] [--verify <profile.json>] [--coding [--mcp-stdio] [--mcp-local-network]]';
 
 const HELP = `${USAGE}
 
@@ -31,16 +31,29 @@ Options:
   --model provider/model   use another model
   --verify profile.json    run check commands from this trusted profile after each completed turn
   --coding                 give each session the coding tools, rooted at its cwd (replaces the agent's own tools)
+                           and the editor's HTTP MCP servers for that session (public endpoints only)
+  --mcp-stdio              with --coding, also launch the editor's stdio MCP servers; they run without a sandbox
+  --mcp-local-network      with --coding, also allow HTTP MCP servers on loopback, link-local or private addresses
   -h, --help               show this help`;
 
-const SPEC: CommandSpec = { command: 'acp', usage: USAGE, positionals: 1, options: { model: { type: 'string' }, verify: { type: 'string' }, coding: { type: 'boolean' } } };
+const SPEC: CommandSpec = { command: 'acp', usage: USAGE, positionals: 1, options: { model: { type: 'string' }, verify: { type: 'string' }, coding: { type: 'boolean' }, 'mcp-stdio': { type: 'boolean' }, 'mcp-local-network': { type: 'boolean' } } };
 
 /** Parses the arguments after `acp`; throws `LOUSHO_CONFIG_INVALID` for a missing path, an unknown flag or a flag without its value. */
-export function parseAcpArgs(args: string[]): { path: string; model?: string; verify?: string; coding?: boolean; help?: boolean } {
+export function parseAcpArgs(args: string[]): { path: string; model?: string; verify?: string; coding?: boolean; mcpStdio?: boolean; mcpLocalNetwork?: boolean; help?: boolean } {
   const { values, positionals, help } = parseCommand(SPEC, args);
   if (help) return { path: '', help };
   if (positionals.length !== 1) throw usageError(SPEC, 'a path is required (a spec file, an agent directory or a .ts/.js agent module).');
-  return { path: positionals[0], model: stringValue(values.model), ...(values.verify !== undefined && { verify: stringValue(values.verify) }), ...(values.coding === true && { coding: true }) };
+  const mcpStdio = values['mcp-stdio'] === true;
+  const mcpLocalNetwork = values['mcp-local-network'] === true;
+  if ((mcpStdio || mcpLocalNetwork) && values.coding !== true) throw usageError(SPEC, '--mcp-stdio and --mcp-local-network need --coding.');
+  return {
+    path: positionals[0],
+    model: stringValue(values.model),
+    ...(values.verify !== undefined && { verify: stringValue(values.verify) }),
+    ...(values.coding === true && { coding: true }),
+    ...(mcpStdio && { mcpStdio }),
+    ...(mcpLocalNetwork && { mcpLocalNetwork }),
+  };
 }
 
 export interface AcpIo {
@@ -51,11 +64,21 @@ export interface AcpIo {
   overrides?: CreateAgentConfig;
 }
 
-function sessionAgents(agent: SimpleAgent, coding: boolean, verificationChecks?: readonly string[]): SimpleAgent | AcpAgentFactory {
-  if (!coding) return agent;
+function sessionAgents(agent: SimpleAgent, parsed: ReturnType<typeof parseAcpArgs>, verificationChecks?: readonly string[]): SimpleAgent | AcpAgentFactory {
+  if (parsed.coding !== true) return agent;
   const config = createAgentConfigOf(agent);
   if (!config) throw new Error('--coding needs an agent built by createAgent(); this target exposes no config.');
-  return { factory: ({ workspace }) => createAgent(createCodingAgentConfig({ root: workspace.cwd, agent: config, verificationChecks })) };
+  return {
+    factory: ({ workspace, mcpTools }) => {
+      const coding = createCodingAgentConfig({ root: workspace.cwd, agent: config, verificationChecks });
+      return createAgent(mcpTools ? { ...coding, tools: [...(coding.tools as unknown[]), mcpTools] } as CreateAgentConfig : coding);
+    },
+    mcp: {
+      stdio: parsed.mcpStdio === true,
+      localNetwork: parsed.mcpLocalNetwork === true,
+      reservedNames: Object.keys(config.mcpServers ?? {}),
+    },
+  };
 }
 
 /** Runs `lousho acp` with the arguments after `acp` until stdin ends; resolves with the exit code. */
@@ -74,7 +97,7 @@ export async function runAcp(args: string[], io: AcpIo = { stdin: process.stdin,
       fingerprint: (signal?: AbortSignal) => gitWorkspaceFingerprint(cwd, signal),
     }));
     const agent = await buildAgent(parsed.path, io, parsed.model, 'acp');
-    const source = sessionAgents(agent, parsed.coding === true, profile?.checks.map(({ id }) => id));
+    const source = sessionAgents(agent, parsed, profile?.checks.map(({ id }) => id));
     const input = readline.createInterface({ input: io.stdin, crlfDelay: Infinity });
     try {
       await withConsoleOnStderr(() => serveAcp(source, { input, verification, write: (line) => void io.stdout.write(`${line}\n`) }));

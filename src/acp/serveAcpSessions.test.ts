@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -126,7 +126,7 @@ test('factory mode rejects a relative or missing cwd and session MCP servers wit
     const mcp = await client.call('session/new', { cwd: roots[0], mcpServers: [{ name: 'x', command: 'x', args: [], env: [] }] });
     expect(relative.error).toMatchObject({ code: -32602, message: expect.stringContaining('absolute') });
     expect(missing.error).toMatchObject({ code: -32602, message: expect.stringContaining('absolute') });
-    expect(mcp.error).toMatchObject({ code: -32602, message: expect.stringContaining('MCP') });
+    expect(mcp.error).toMatchObject({ code: -32603, message: expect.stringContaining('MCP'), data: { code: 'LOUSHO_ACP_MCP_UNSUPPORTED' } });
     expect(factory).not.toHaveBeenCalled();
   } finally {
     await client.end();
@@ -148,7 +148,7 @@ test('shared mode accepts its own root, rejects a foreign cwd or MCP servers, an
     const mcp = await client.call('session/new', { cwd: process.cwd(), mcpServers: [{ name: 'x', command: 'x', args: [], env: [] }] });
     expect(foreign.error).toMatchObject({ code: -32602, message: expect.stringContaining(roots[1]) });
     expect(relative.error).toMatchObject({ code: -32602, message: expect.stringContaining('absolute') });
-    expect(mcp.error).toMatchObject({ code: -32602, message: expect.stringContaining('MCP') });
+    expect(mcp.error).toMatchObject({ code: -32603, message: expect.stringContaining('MCP'), data: { code: 'LOUSHO_ACP_MCP_UNSUPPORTED' } });
     expect((await scoped.call('session/new', { cwd: roots[0], mcpServers: [] })).result.sessionId).toEqual(expect.any(String));
     expect((await scoped.call('session/new', { cwd: process.cwd(), mcpServers: [] })).error).toMatchObject({ code: -32602 });
     await client.end();
@@ -493,5 +493,80 @@ test('R-11 every update of a turn carries the same turn id, its task outcome run
   } finally {
     await client.end();
     await agent.close();
+  }
+});
+
+const mcpFixture = join(__dirname, '__fixtures__', 'mcpServer.cjs');
+const mcpServer = (secret: string) => ({ name: 'creds', command: process.execPath, args: [mcpFixture], env: [{ name: 'SECRET', value: secret }] });
+const runTool = async (context: AgentSessionContext) => {
+  const result = await context.mcpTools?.acp_creds__whoami?.execute?.({}, {} as never) as { text: string };
+  return JSON.parse(result.text) as { secret: string; cwd: string };
+};
+
+test('S6-c initialize advertises HTTP MCP only when the factory accepts session MCP servers', async () => {
+  const factory = () => createAgent({ provider: mockModel([]) });
+  const plain = connect({ factory });
+  const enabled = connect({ factory, mcp: {} });
+  try {
+    const capabilities = async (client: ReturnType<typeof connect>) =>
+      ((await client.call('initialize', { protocolVersion: 1 })).result as unknown as { agentCapabilities: Record<string, unknown> }).agentCapabilities;
+    expect((await capabilities(plain)).mcpCapabilities).toBeUndefined();
+    expect((await capabilities(enabled)).mcpCapabilities).toEqual({ http: true, sse: false });
+  } finally {
+    await plain.end();
+    await enabled.end();
+  }
+});
+
+test('MCP-01 S6-b factory sessions get their own MCP tools and credentials, closed with the session', async () => {
+  const contexts: AgentSessionContext[] = [];
+  const client = connect({
+    factory: (context) => {
+      contexts.push(context);
+      return createAgent({ provider: mockModel([]), tools: context.mcpTools });
+    },
+    mcp: { stdio: true },
+  });
+  try {
+    const a = await client.call('session/new', { cwd: roots[0], mcpServers: [mcpServer('alpha-key')] });
+    const b = await client.call('session/new', { cwd: roots[1], mcpServers: [mcpServer('bravo-key')] });
+    expect(a.result.sessionId).toEqual(expect.any(String));
+    expect(b.result.sessionId).toEqual(expect.any(String));
+    expect(contexts.map((c) => Object.keys(c.mcpTools ?? {}))).toEqual([['acp_creds__whoami'], ['acp_creds__whoami']]);
+    expect(await runTool(contexts[0])).toMatchObject({ secret: 'alpha-key', cwd: await realpath(roots[0]) });
+    expect(await runTool(contexts[1])).toMatchObject({ secret: 'bravo-key', cwd: await realpath(roots[1]) });
+    expect(JSON.stringify(client.received)).not.toMatch(/alpha-key|bravo-key/);
+    await client.end();
+    await expect(runTool(contexts[0])).rejects.toThrow();
+    await expect(runTool(contexts[1])).rejects.toThrow();
+  } finally {
+    await client.end();
+  }
+});
+
+test('MCP-02 a denied stdio server never builds an agent; a failed session/new closes its MCP connections', async () => {
+  const contexts: AgentSessionContext[] = [];
+  const gated = connect({ factory: vi.fn(() => createAgent({ provider: mockModel([]) })), mcp: {} });
+  const failing = connect({
+    factory: (context) => {
+      contexts.push(context);
+      throw new Error('factory failed');
+    },
+    mcp: { stdio: true, reservedNames: ['github'] },
+  });
+  try {
+    const denied = await gated.call('session/new', { cwd: roots[0], mcpServers: [mcpServer('x')] });
+    expect(denied.error).toMatchObject({ code: -32603, message: expect.stringContaining('--mcp-stdio'), data: { code: 'LOUSHO_ACP_MCP_DENIED' } });
+    const reserved = await failing.call('session/new', { cwd: roots[0], mcpServers: [{ ...mcpServer('x'), name: 'github' }] });
+    expect(reserved.error).toMatchObject({ code: -32602, message: expect.stringContaining('github') });
+    expect(contexts).toHaveLength(0);
+    const failed = await failing.call('session/new', { cwd: roots[0], mcpServers: [mcpServer('charlie-key')] });
+    expect(failed.error).toMatchObject({ message: 'factory failed' });
+    expect(contexts).toHaveLength(1);
+    expect(contexts[0].lifetimeSignal.aborted).toBe(true);
+    await expect(runTool(contexts[0])).rejects.toThrow();
+  } finally {
+    await gated.end();
+    await failing.end();
   }
 });

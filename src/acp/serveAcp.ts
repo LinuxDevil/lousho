@@ -14,7 +14,8 @@ import type { AgentStore } from '../storage/agentStore';
 import { newId } from '../utils/id';
 import { verifyWorkspace, type VerifyWorkspaceOptions, type WorkspaceVerificationReport } from '../execution/verifyWorkspace';
 import { SDKError } from '../execution/errors';
-import type { AcpAgentFactory, AgentSessionContext } from './sessionContext';
+import type { AcpAgentFactory, AgentSessionContext, SessionMcpPolicy } from './sessionContext';
+import { authorizeSessionMcp, parseSessionMcpServers, SessionMcpManager } from './sessionMcp';
 import { RpcError, type Json } from './rpcError';
 import { cancelTurn, closeSession, endTurn, openSession, startTurn, type SessionLifecycle } from './sessionLifecycle';
 
@@ -133,7 +134,11 @@ class AcpConnection {
   private readonly methods: Record<string, (params: Json) => Json | Promise<Json>> = {
     initialize: () => ({
       protocolVersion: 1,
-      agentCapabilities: { loadSession: false, promptCapabilities: { image: false, audio: false, embeddedContext: false } },
+      agentCapabilities: {
+        loadSession: false,
+        promptCapabilities: { image: false, audio: false, embeddedContext: false },
+        ...(this.mcpPolicy() && { mcpCapabilities: { http: true, sse: false } }),
+      },
       authMethods: [],
       ...(this.options.verification && { _meta: { 'lousho.com/verification': 1 } }),
     }),
@@ -188,12 +193,12 @@ class AcpConnection {
     return [id, session];
   }
 
+  private mcpPolicy(): SessionMcpPolicy | undefined {
+    return isFactory(this.source) ? this.source.mcp : undefined;
+  }
+
   private workspaceOf(params: Json): string {
-    const { cwd, mcpServers } = params;
-    if (mcpServers !== undefined && !Array.isArray(mcpServers)) throw new RpcError(-32602, 'session/new mcpServers must be an array.');
-    if (Array.isArray(mcpServers) && mcpServers.length > 0) {
-      throw new RpcError(-32602, 'Session MCP servers are not supported yet: configure MCP servers in the agent itself.');
-    }
+    const { cwd } = params;
     const shared = isFactory(this.source) ? undefined : sharedRoot(this.source, this.options.verification);
     if (shared !== undefined && cwd == null) return shared;
     if (typeof cwd !== 'string' || !isAbsolute(cwd)) {
@@ -208,11 +213,17 @@ class AcpConnection {
   /** `session/new`: opens an SDK session under a fresh ACP session id. */
   private async newSession(params: Json): Promise<Json> {
     const cwd = this.workspaceOf(params);
+    const policy = this.mcpPolicy();
+    const mcpServers = parseSessionMcpServers(params.mcpServers, policy);
     const sessionId = `acp-${newId()}`;
     const lifecycle = openSession();
     this.constructing.add(lifecycle);
-    const context: AgentSessionContext = { sessionId, workspace: { cwd, allowedRoots: [cwd] }, lifetimeSignal: lifecycle.lifetime.signal };
+    const workspace = { cwd, allowedRoots: [cwd] };
     try {
+      const mcpTools = policy && mcpServers.length > 0
+        ? await new SessionMcpManager(lifecycle.resources, lifecycle.lifetime.signal).connect(await authorizeSessionMcp(mcpServers, policy, workspace))
+        : undefined;
+      const context: AgentSessionContext = { sessionId, workspace, lifetimeSignal: lifecycle.lifetime.signal, ...(mcpTools && { mcpTools }) };
       const agent = isFactory(this.source) ? await this.source.factory(context) : this.source;
       if (isFactory(this.source)) {
         lifecycle.resources.add(() => agent.close());
