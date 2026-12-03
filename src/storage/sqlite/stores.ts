@@ -124,6 +124,11 @@ export class SqliteSessionStore implements SessionHistoryStore {
     });
   }
 
+  async deleteTranscript(id: string): Promise<void> {
+    assertSessionId(id);
+    this.sql.get('DELETE FROM sessions WHERE id = ?').run(id);
+  }
+
   private storedMetadata(id: string): SessionMetadata | undefined {
     const row = this.sql.get('SELECT payload FROM session_meta WHERE id = ?').get(id);
     return row === undefined ? undefined : parseMetadata(id, String(row.payload), decodeBytes);

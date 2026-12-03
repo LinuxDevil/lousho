@@ -21592,19 +21592,26 @@ are also a `SessionHistoryStore` (`isSessionHistoryStore(store)` tells). Next to
 the transcript, which is the model's context and may be compacted, they keep:
 
 - a metadata record per session (`loadMetadata`, `saveMetadata`): id, parent id,
-  owner, agent name and version, cwd, model, mode, policy version, title,
-  status, `createdAt`/`updatedAt`, `lastSequence` and `schemaVersion`. Only these
-  fields are stored, never credentials or environment values. The owner is set
-  once; changing it is refused with `LOUSHO_SESSION_FORBIDDEN`.
+  owner, agent name and version, cwd, workspace, model, mode, policy version,
+  title, status, `createdAt`/`updatedAt`, `lastSequence` and `schemaVersion`.
+  Only these fields are stored, never credentials or environment values. The
+  first write that sets an owner binds a session that has none, so set the owner
+  on the session's first write. After that, changing it is refused with
+  `LOUSHO_SESSION_FORBIDDEN`. The owner and parent id are stored exactly as
+  given: one the secret scrubber would change (an API key or token shape) is
+  refused with `LOUSHO_CONFIG_INVALID`. The other text fields are scrubbed.
 - an append-only event history (`appendEvents`, `readEvents`): each event wraps
   an `agent.stream()` event, or a `{ type: 'user.message' }` prompt, with
   `sessionId`, `sequence` (1, 2, 3... per session), `turnId`, `source` and
   `schemaVersion`. Appending an event id the session already has is a no-op.
-  Payloads go through the secret scrubber before they are written.
+  Payloads, keys and values, go through the secret scrubber before they are
+  written.
   `readEvents(id, { afterSequence })` reads from a cursor.
 
-`compact()` and `save()` never touch the history. `delete(id)`, and so
-`session.clear()`, removes the transcript, the metadata and the history.
+`compact()` and `save()` never touch the history. `session.clear()` drops only
+the transcript and the turn checkpoints (`deleteTranscript(id)`); the metadata,
+owner and history stay. `delete(id)` removes the transcript, the metadata and
+the history.
 `list({ owner, limit, cursor })` returns one owner's sessions, newest first, a
 page at a time; without `owner` it lists only sessions that have none.
 `replaySession(store, id)` returns the user-facing history in order: prompts,
@@ -21613,10 +21620,14 @@ original ids, without approval or permission events, sub-agent events,
 unfinished tool calls or system prompts.
 
 `FileSessionStore` writes `<dir>/<id>.history/meta.json` atomically and appends
-to `<dir>/<id>.history/events.ndjson` (flushed to disk) under a lock file. A
+to `<dir>/<id>.history/events.ndjson` (flushed to disk) under a lock file, so
+concurrent appends, from one process or several, get unique sequences. A
 line cut short by a crash is ignored when read and cut off on the next append;
-earlier events are kept. `SqliteStore` adds the `session_meta` and
-`session_events` tables (schema migration 8) and appends in one transaction. A
+earlier events are kept. A complete last line that only lost its newline is
+kept. If `meta.json` is missing, the metadata is rebuilt from the event log
+(without an owner). `SqliteStore` adds the `session_meta` and
+`session_events` tables (schema migration 8) and appends in one transaction.
+A database opened by this release can no longer be opened by earlier ones. A
 corrupt metadata record or event in the middle of the history fails with
 `LOUSHO_SESSION_FILE_CORRUPT`; `list()` skips such sessions.
 

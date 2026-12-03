@@ -119,6 +119,7 @@ interface EventLog {
   events: SessionEvent[];
   text: string;
   cleanBytes: number;
+  missingNewline: boolean;
 }
 
 function historyPaths(dir: string, name: string): { dir: string; meta: string; events: string; lock: string } {
@@ -130,18 +131,24 @@ async function readEventLog(file: string, id: string): Promise<EventLog> {
   const text = (await readTextFile(file)) ?? '';
   const lines = text.split('\n');
   const complete = lines.slice(0, -1);
+  const tail = lines[lines.length - 1];
   const events: SessionEvent[] = [];
   let cleanBytes = 0;
   for (const [index, line] of complete.entries()) {
     const event = parseEventRecord(line, decodeBytes);
     if (!event) {
-      if (index === complete.length - 1) break;
+      if (index === complete.length - 1) return { events, text, cleanBytes, missingNewline: false };
       throw corruptHistory(id, 'event history');
     }
     events.push(event);
     cleanBytes += Buffer.byteLength(line) + 1;
   }
-  return { events, text, cleanBytes };
+  const last = parseEventRecord(tail, decodeBytes);
+  if (last && last.sequence === (events[events.length - 1]?.sequence ?? 0) + 1) {
+    events.push(last);
+    return { events, text, cleanBytes: cleanBytes + Buffer.byteLength(tail), missingNewline: true };
+  }
+  return { events, text, cleanBytes, missingNewline: false };
 }
 
 async function appendEventLines(file: string, log: EventLog, events: readonly SessionEvent[]): Promise<void> {
@@ -151,7 +158,7 @@ async function appendEventLines(file: string, log: EventLog, events: readonly Se
   const handle = await open(file, 'a');
   try {
     if (torn) await handle.truncate(log.cleanBytes);
-    await handle.appendFile(events.map((event) => `${JSON.stringify(event, encodeBytes)}\n`).join(''), 'utf8');
+    await handle.appendFile(`${log.missingNewline ? '\n' : ''}${events.map((event) => `${JSON.stringify(event, encodeBytes)}\n`).join('')}`, 'utf8');
     await handle.sync();
   } finally {
     await handle.close();
@@ -267,6 +274,10 @@ export class FileSessionStore implements SessionHistoryStore {
 
   async delete(id: string): Promise<void> {
     await rm(this.historyFor(id).dir, { recursive: true, force: true });
+    await this.deleteTranscript(id);
+  }
+
+  async deleteTranscript(id: string): Promise<void> {
     await rm(this.fileFor(id), { force: true });
     await removeLegacyFile(this.dir, fileNameOf(id), legacyNamesOf(id));
   }
@@ -301,6 +312,11 @@ export class FileSessionStore implements SessionHistoryStore {
       return last > stored.lastSequence ? { ...stored, lastSequence: last } : stored;
     }
     const time = await this.transcriptTime(id);
+    const { events } = await readEventLog(paths.events, id);
+    if (events.length > 0) {
+      const last = events[events.length - 1];
+      return { ...legacyMetadata(id, events[0].timestamp, last.timestamp), lastSequence: last.sequence, history: time === undefined ? 'complete' : 'partial' };
+    }
     return time === undefined ? undefined : legacyMetadata(id, time, time);
   }
 
@@ -322,14 +338,15 @@ export class FileSessionStore implements SessionHistoryStore {
       const byId = new Map(log.events.map((event) => [event.id, event]));
       const last = log.events.length === 0 ? 0 : log.events[log.events.length - 1].sequence;
       const { results, fresh } = planAppend(id, events, last, (eventId) => byId.get(eventId));
-      await appendEventLines(paths.events, log, fresh);
-      if (fresh.length > 0) {
-        const merged = mergeMetadata(id, await readMetaFile(paths.meta, id), {}, {
-          hasTranscript: (await this.transcriptTime(id)) !== undefined,
-          lastSequence: fresh[fresh.length - 1].sequence,
-        });
-        await writeMetaFile(paths.meta, merged);
+      if (fresh.length === 0) return results;
+      const hasTranscript = (await this.transcriptTime(id)) !== undefined;
+      let stored = await readMetaFile(paths.meta, id);
+      if (!stored) {
+        stored = mergeMetadata(id, undefined, {}, { hasTranscript, lastSequence: last });
+        await writeMetaFile(paths.meta, stored);
       }
+      await appendEventLines(paths.events, log, fresh);
+      await writeMetaFile(paths.meta, mergeMetadata(id, stored, {}, { hasTranscript, lastSequence: fresh[fresh.length - 1].sequence }));
       return results;
     });
   }
@@ -341,7 +358,9 @@ export class FileSessionStore implements SessionHistoryStore {
   }
 
   async list(options: SessionListOptions = {}): Promise<SessionListPage> {
-    return pageOf(await listMetaFiles(this.dir), options);
+    const stored = await listMetaFiles(this.dir);
+    const current = await Promise.all(stored.map((metadata) => this.loadMetadata(metadata.id).catch(() => undefined)));
+    return pageOf(current.filter((metadata): metadata is SessionMetadata => metadata !== undefined), options);
   }
 
   /**

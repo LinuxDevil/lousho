@@ -116,6 +116,7 @@ describe.each(backends)('$name session history', (backend) => {
       parentId: 'chat-0',
       agent: { name: 'coder', version: '1.2.0' },
       cwd: '/work/repo',
+      workspace: 'ws-1',
       model: 'openai/gpt-4.1-mini',
       mode: 'code',
       policyVersion: 'policy-3',
@@ -133,6 +134,7 @@ describe.each(backends)('$name session history', (backend) => {
       parentId: 'chat-0',
       agent: { name: 'coder', version: '1.2.0' },
       cwd: '/work/repo',
+      workspace: 'ws-1',
       model: 'openai/gpt-4.1-mini',
       mode: 'code',
       policyVersion: 'policy-3',
@@ -308,6 +310,44 @@ describe.each(backends)('$name session history', (backend) => {
     expect(stored).toContain('[redacted]');
   });
 
+  it('scrubs secrets from object keys too', async () => {
+    const location = backend.location();
+    const store = backend.open(location);
+    const key = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
+    await store.appendEvents('chat-1', [{ id: 'e1', event: agentEvent({ type: 'tool.start', toolCallId: 'c', toolName: 'env', args: { [key]: 'value' } }, 0) }]);
+    expect(JSON.stringify(await backend.open(location).readEvents('chat-1'))).not.toContain(key);
+  });
+
+  it('never scrubs an owner or parent id and refuses secret-shaped ones', async () => {
+    const store = backend.open(backend.location());
+    const secretOwner = 'sk-proj-aaaaaaaaaaaaaaaaaaaa1111';
+    await expect(store.saveMetadata('chat-1', { owner: secretOwner })).rejects.toMatchObject({ code: 'LOUSHO_CONFIG_INVALID' });
+    await expect(store.saveMetadata('chat-1', { parentId: 'ghp_abcdefghijklmnopqrstuvwxyz0123456789' })).rejects.toMatchObject({ code: 'LOUSHO_CONFIG_INVALID' });
+    expect(await store.loadMetadata('chat-1')).toBeUndefined();
+
+    await store.saveMetadata('chat-1', { owner: 'alice' });
+    await store.saveMetadata('chat-2', { owner: 'bob' });
+    expect((await store.list({ owner: '[redacted]' })).sessions).toEqual([]);
+    expect((await store.list({ owner: secretOwner })).sessions).toEqual([]);
+    await expect(store.saveMetadata('chat-1', { owner: secretOwner })).rejects.toMatchObject({ code: 'LOUSHO_CONFIG_INVALID' });
+    expect((await store.loadMetadata('chat-1'))?.owner).toBe('alice');
+  });
+
+  it('session.clear() drops the transcript but keeps the owner, metadata and event history', async () => {
+    const store = backend.open(backend.location());
+    await store.saveMetadata('chat-1', { owner: 'alice', title: 'kept', workspace: 'ws-1' });
+    const session = createAgent({ provider: mockModel(['Answer.']) }).session({ id: 'chat-1', store });
+    await session.send('question');
+    await store.appendEvents('chat-1', turn());
+
+    await session.clear();
+
+    expect((await store.load('chat-1')) ?? []).toEqual([]);
+    expect(await store.loadMetadata('chat-1')).toMatchObject({ owner: 'alice', title: 'kept', workspace: 'ws-1', lastSequence: 8, history: 'complete' });
+    expect(await store.readEvents('chat-1')).toHaveLength(8);
+    expect((await store.list({ owner: 'alice' })).sessions.map((meta) => meta.id)).toEqual(['chat-1']);
+  });
+
   it('replays user and agent messages and completed tools, skipping approvals, permissions and live requests', async () => {
     const store = backend.open(backend.location());
     await store.appendEvents('chat-1', [
@@ -345,6 +385,64 @@ describe('MemorySessionStore', () => {
 });
 
 describe('FileSessionStore history layout', () => {
+  const single = (id: string): SessionEventInput[] => [{ id, event: { type: 'user.message', content: id } }];
+
+  it('gives concurrent appends on one store unique sequences 1..N', async () => {
+    const store = new FileSessionStore(tempDir());
+    const results = await Promise.all(Array.from({ length: 20 }, (_, index) => store.appendEvents('chat-1', single(`c${index}`))));
+    const sequences = results.map(([event]) => event.sequence).sort((a, b) => a - b);
+    expect(sequences).toEqual(Array.from({ length: 20 }, (_, index) => index + 1));
+    expect((await store.readEvents('chat-1')).map((event) => event.sequence)).toEqual(sequences);
+    expect((await store.loadMetadata('chat-1'))?.lastSequence).toBe(20);
+  });
+
+  it('gives concurrent appends from two store instances on one directory unique sequences', async () => {
+    const dir = tempDir();
+    const stores = [new FileSessionStore(dir), new FileSessionStore(dir)];
+    await Promise.all(Array.from({ length: 20 }, (_, index) => stores[index % 2].appendEvents('chat-1', single(`c${index}`))));
+    const events = await new FileSessionStore(dir).readEvents('chat-1');
+    expect(events.map((event) => event.sequence)).toEqual(Array.from({ length: 20 }, (_, index) => index + 1));
+    expect(new Set(events.map((event) => event.id)).size).toBe(20);
+  });
+
+  it('rebuilds metadata from the event log when meta.json is missing', async () => {
+    const dir = tempDir();
+    const store = new FileSessionStore(dir);
+    await store.appendEvents('chat-1', turn());
+    rmSync(join(dir, 'chat-1.history', 'meta.json'));
+
+    const metadata = await store.loadMetadata('chat-1');
+    const events = await store.readEvents('chat-1');
+    expect(metadata).toMatchObject({ id: 'chat-1', lastSequence: 8, history: 'complete', createdAt: events[0].timestamp, updatedAt: events[7].timestamp, status: 'active' });
+    expect(metadata?.owner).toBeUndefined();
+  });
+
+  it('keeps a complete last record that lost only its trailing newline', async () => {
+    const dir = tempDir();
+    const store = new FileSessionStore(dir);
+    await store.appendEvents('chat-1', turn());
+    const file = join(dir, 'chat-1.history', 'events.ndjson');
+    writeFileSync(file, readFileSync(file, 'utf8').replace(/\n$/, ''));
+
+    expect(await store.readEvents('chat-1')).toHaveLength(8);
+    const [next] = await store.appendEvents('chat-1', single('e9'));
+    expect(next.sequence).toBe(9);
+    expect((await store.readEvents('chat-1')).map((event) => event.sequence)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(readFileSync(file, 'utf8').endsWith('\n')).toBe(true);
+  });
+
+  it('lists the same lastSequence that loadMetadata reports', async () => {
+    const dir = tempDir();
+    const store = new FileSessionStore(dir);
+    await store.saveMetadata('chat-1', { owner: 'alice' });
+    await store.appendEvents('chat-1', turn());
+    const metaFile = join(dir, 'chat-1.history', 'meta.json');
+    writeFileSync(metaFile, JSON.stringify({ ...JSON.parse(readFileSync(metaFile, 'utf8')), lastSequence: 2 }));
+
+    expect((await store.loadMetadata('chat-1'))?.lastSequence).toBe(8);
+    expect((await store.list({ owner: 'alice' })).sessions[0].lastSequence).toBe(8);
+  });
+
   it('keeps history out of the transcript files', async () => {
     const dir = tempDir();
     const store = new FileSessionStore(dir);

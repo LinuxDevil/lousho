@@ -1214,6 +1214,7 @@ type SessionHistoryCoverage = 'complete' | 'none' | 'partial';
 // @public
 interface SessionHistoryStore extends SessionStore {
     appendEvents(id: string, events: readonly SessionEventInput[]): Promise<SessionEvent[]>;
+    deleteTranscript(id: string): Promise<void>;
     list(options?: SessionListOptions): Promise<SessionListPage>;
     loadMetadata(id: string): Promise<SessionMetadata | undefined>;
     readEvents(id: string, options?: SessionReadEventsOptions): Promise<SessionEvent[]>;
@@ -1255,6 +1256,7 @@ interface SessionMetadataInput {
     policyVersion?: string;
     status?: SessionStatus;
     title?: string;
+    workspace?: string;
 }
 
 // @public

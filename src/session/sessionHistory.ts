@@ -74,12 +74,14 @@ export interface SessionAgentRef {
 export interface SessionMetadataInput {
   /** The session it was forked from. */
   parentId?: string;
-  /** Who owns it; set once, never changed. */
+  /** Who owns it; the first write that sets it binds an unowned session, and it never changes after. */
   owner?: string;
   /** The agent definition that runs it. */
   agent?: SessionAgentRef;
   /** Working directory. */
   cwd?: string;
+  /** Workspace id. */
+  workspace?: string;
   /** Model id. */
   model?: string;
   /** Session mode id. */
@@ -146,6 +148,8 @@ export interface SessionHistoryStore extends SessionStore {
   readEvents(id: string, options?: SessionReadEventsOptions): Promise<SessionEvent[]>;
   /** Sessions of one owner, a page at a time. */
   list(options?: SessionListOptions): Promise<SessionListPage>;
+  /** Remove only the transcript, keeping metadata and event history (what `session.clear()` does). */
+  deleteTranscript(id: string): Promise<void>;
 }
 
 /** Whether `store` keeps durable session metadata and event history. */
@@ -156,7 +160,8 @@ export function isSessionHistoryStore(store: SessionStore): store is SessionHist
     typeof candidate.saveMetadata === 'function' &&
     typeof candidate.appendEvents === 'function' &&
     typeof candidate.readEvents === 'function' &&
-    typeof candidate.list === 'function'
+    typeof candidate.list === 'function' &&
+    typeof candidate.deleteTranscript === 'function'
   );
 }
 
@@ -169,7 +174,7 @@ export function scrubDeep<T>(value: T): T {
   if (typeof value === 'string') return scrubSecrets(value) as T;
   if (Array.isArray(value)) return value.map((item: unknown) => scrubDeep(item)) as T;
   if (value === null || typeof value !== 'object' || value instanceof Uint8Array) return value;
-  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, scrubDeep(item)])) as T;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [scrubSecrets(key), scrubDeep(item)])) as T;
 }
 
 export function corruptHistory(id: string, what: string, cause?: unknown): SDKError {
@@ -192,7 +197,15 @@ function optionalString(record: Record<string, unknown>, key: string): string | 
 function pickMetadata(input: SessionMetadataInput): SessionMetadataInput {
   const record = input as Record<string, unknown>;
   const picked: SessionMetadataInput = {};
-  for (const key of ['parentId', 'owner', 'cwd', 'model', 'mode', 'policyVersion', 'title'] as const) {
+  for (const key of ['parentId', 'owner'] as const) {
+    const value = record[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'string' || value === '' || scrubSecrets(value) !== value) {
+      throw invalid(`Session metadata ${key} must be a non-empty string that does not look like a secret.`);
+    }
+    picked[key] = value;
+  }
+  for (const key of ['cwd', 'workspace', 'model', 'mode', 'policyVersion', 'title'] as const) {
     const value = optionalString(record, key);
     if (value !== undefined) picked[key] = value;
   }

@@ -2872,6 +2872,8 @@ export class FileSessionStore implements SessionHistoryStore {
     // (undocumented)
     delete(id: string): Promise<void>;
     // (undocumented)
+    deleteTranscript(id: string): Promise<void>;
+    // (undocumented)
     list(options?: SessionListOptions): Promise<SessionListPage>;
     // (undocumented)
     load(id: string): Promise<Message[] | undefined>;
@@ -6842,6 +6844,7 @@ export interface SessionHistoryStep {
 // @public
 export interface SessionHistoryStore extends SessionStore {
     appendEvents(id: string, events: readonly SessionEventInput[]): Promise<SessionEvent[]>;
+    deleteTranscript(id: string): Promise<void>;
     list(options?: SessionListOptions): Promise<SessionListPage>;
     loadMetadata(id: string): Promise<SessionMetadata | undefined>;
     readEvents(id: string, options?: SessionReadEventsOptions): Promise<SessionEvent[]>;
@@ -6891,6 +6894,7 @@ export interface SessionMetadataInput {
     policyVersion?: string;
     status?: SessionStatus;
     title?: string;
+    workspace?: string;
 }
 
 // @public
