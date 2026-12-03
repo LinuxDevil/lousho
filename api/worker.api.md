@@ -424,6 +424,15 @@ interface ApprovalAccessRequest {
 }
 
 // @public
+interface ApprovalBinding {
+    policyVersion: string;
+    resource: string;
+    sessionId?: string;
+    toolName: string;
+    turnId?: string;
+}
+
+// @public
 interface ApprovalCheckContext {
     messages: readonly Message[];
     principal?: Readonly<Principal>;
@@ -440,6 +449,7 @@ interface ApprovalDecision {
     // (undocumented)
     approved: boolean;
     args?: Record<string, unknown>;
+    binding?: Partial<ApprovalBinding>;
     // (undocumented)
     id: string;
     // (undocumented)
@@ -1469,8 +1479,10 @@ interface ExecutionSnapshot {
     heldSubagent?: SubagentSuspension;
     metadata?: Record<string, unknown>;
     pendingToolCall: PendingApproval;
+    policyVersion?: string;
     principal?: Principal;
     remainingToolCalls?: ToolCall[];
+    remote?: boolean;
     sessionId?: string;
     // (undocumented)
     steps: number;
@@ -2689,6 +2701,7 @@ interface PendingApproval {
     agentId?: string;
     // (undocumented)
     args: Record<string, unknown>;
+    binding?: ApprovalBinding;
     // (undocumented)
     createdAt: string;
     expiresAt?: string;

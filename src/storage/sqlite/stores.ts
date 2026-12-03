@@ -19,7 +19,25 @@ import {
   type PendingApproval,
   type ResolvedApproval,
 } from '../../execution/ApprovalGate';
-import { assertSessionId, transcriptRevision, type SessionStore } from '../../session/sessionStore';
+import { assertSessionId, transcriptRevision } from '../../session/sessionStore';
+import {
+  corruptHistory,
+  legacyMetadata,
+  mergeMetadata,
+  parseEventRecord,
+  parseMetadata,
+  planAppend,
+  resolveListOptions,
+  cursorOf,
+  type SessionEvent,
+  type SessionEventInput,
+  type SessionHistoryStore,
+  type SessionListOptions,
+  type SessionListPage,
+  type SessionMetadata,
+  type SessionMetadataInput,
+  type SessionReadEventsOptions,
+} from '../../session/sessionHistory';
 import { decodeBytes, encodeBytes } from '../jsonBytes';
 import type { Connection } from './connection';
 import { SDKError } from '../../execution/errors';
@@ -79,8 +97,8 @@ const upsert = (table: string, key: string): string =>
   `INSERT INTO ${table} (${key}, payload, created_at, updated_at) VALUES (?, ?, ?, ?)
    ON CONFLICT(${key}) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`;
 
-/** `SessionStore` over the `sessions` table. */
-export class SqliteSessionStore implements SessionStore {
+/** `SessionHistoryStore` over the `sessions`, `session_meta` and `session_events` tables. */
+export class SqliteSessionStore implements SessionHistoryStore {
   private readonly sql: Statements;
   constructor(private readonly connection: Connection) {
     this.sql = new Statements(connection);
@@ -99,7 +117,112 @@ export class SqliteSessionStore implements SessionStore {
 
   async delete(id: string): Promise<void> {
     assertSessionId(id);
+    await this.connection.transactionAsync(() => {
+      this.sql.get('DELETE FROM session_events WHERE session_id = ?').run(id);
+      this.sql.get('DELETE FROM session_meta WHERE id = ?').run(id);
+      this.sql.get('DELETE FROM sessions WHERE id = ?').run(id);
+    });
+  }
+
+  async deleteTranscript(id: string): Promise<void> {
+    assertSessionId(id);
     this.sql.get('DELETE FROM sessions WHERE id = ?').run(id);
+  }
+
+  private storedMetadata(id: string): SessionMetadata | undefined {
+    const row = this.sql.get('SELECT payload FROM session_meta WHERE id = ?').get(id);
+    return row === undefined ? undefined : parseMetadata(id, String(row.payload), decodeBytes);
+  }
+
+  private hasTranscript(id: string): boolean {
+    return this.sql.get('SELECT 1 AS found FROM sessions WHERE id = ?').get(id) !== undefined;
+  }
+
+  private writeMetadata(metadata: SessionMetadata): void {
+    this.sql
+      .get(
+        `INSERT INTO session_meta (id, owner, payload, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET owner = excluded.owner, payload = excluded.payload, updated_at = excluded.updated_at`
+      )
+      .run(metadata.id, metadata.owner ?? null, JSON.stringify(metadata, encodeBytes), metadata.createdAt, Date.parse(metadata.updatedAt));
+  }
+
+  private dropTornTail(id: string): number {
+    const row = this.sql.get('SELECT sequence, payload FROM session_events WHERE session_id = ? ORDER BY sequence DESC LIMIT 1').get(id);
+    if (row === undefined) return 0;
+    if (parseEventRecord(String(row.payload), decodeBytes)) return Number(row.sequence);
+    this.sql.get('DELETE FROM session_events WHERE session_id = ? AND sequence = ?').run(id, Number(row.sequence));
+    const previous = this.sql.get('SELECT MAX(sequence) AS last FROM session_events WHERE session_id = ?').get(id);
+    return Number(previous?.last ?? 0);
+  }
+
+  async loadMetadata(id: string): Promise<SessionMetadata | undefined> {
+    assertSessionId(id);
+    const stored = this.storedMetadata(id);
+    if (stored) return stored;
+    const row = this.sql.get('SELECT created_at, updated_at FROM sessions WHERE id = ?').get(id);
+    return row === undefined ? undefined : legacyMetadata(id, new Date(Number(row.created_at)).toISOString(), new Date(Number(row.updated_at)).toISOString());
+  }
+
+  async saveMetadata(id: string, metadata: SessionMetadataInput): Promise<SessionMetadata> {
+    assertSessionId(id);
+    return this.connection.transactionAsync(() => {
+      const merged = mergeMetadata(id, this.storedMetadata(id), metadata, { hasTranscript: this.hasTranscript(id) });
+      this.writeMetadata(merged);
+      return merged;
+    });
+  }
+
+  async appendEvents(id: string, events: readonly SessionEventInput[]): Promise<SessionEvent[]> {
+    assertSessionId(id);
+    return this.connection.transactionAsync(() => {
+      const last = this.dropTornTail(id);
+      const stored = (eventId: string): SessionEvent | undefined => {
+        const row = this.sql.get('SELECT payload FROM session_events WHERE session_id = ? AND event_id = ?').get(id, eventId);
+        return row === undefined ? undefined : parseEventRecord(String(row.payload), decodeBytes);
+      };
+      const { results, fresh } = planAppend(id, events, last, stored);
+      for (const event of fresh) {
+        this.sql.get('INSERT INTO session_events (session_id, sequence, event_id, payload) VALUES (?, ?, ?, ?)').run(id, event.sequence, event.id, JSON.stringify(event, encodeBytes));
+      }
+      if (fresh.length > 0) {
+        this.writeMetadata(mergeMetadata(id, this.storedMetadata(id), {}, { hasTranscript: this.hasTranscript(id), lastSequence: fresh[fresh.length - 1].sequence }));
+      }
+      return results;
+    });
+  }
+
+  async readEvents(id: string, options: SessionReadEventsOptions = {}): Promise<SessionEvent[]> {
+    assertSessionId(id);
+    const rows = this.sql.get('SELECT payload FROM session_events WHERE session_id = ? AND sequence > ? ORDER BY sequence').all(id, options.afterSequence ?? 0);
+    const events: SessionEvent[] = [];
+    for (const [index, row] of rows.entries()) {
+      const event = parseEventRecord(String(row.payload), decodeBytes);
+      if (event) events.push(event);
+      else if (index !== rows.length - 1) throw corruptHistory(id, 'event history');
+    }
+    return events;
+  }
+
+  async list(options: SessionListOptions = {}): Promise<SessionListPage> {
+    const { owner, limit, after } = resolveListOptions(options);
+    const rows = this.sql
+      .get(
+        `SELECT id, created_at, payload FROM session_meta WHERE owner IS ? AND (? IS NULL OR created_at < ? OR (created_at = ? AND id < ?))
+         ORDER BY created_at DESC, id DESC LIMIT ?`
+      )
+      .all(owner ?? null, after?.createdAt ?? null, after?.createdAt ?? '', after?.createdAt ?? '', after?.id ?? '', limit + 1);
+    const page = rows.slice(0, limit);
+    const sessions = page.flatMap((row) => {
+      try {
+        return [parseMetadata(String(row.id), String(row.payload), decodeBytes)];
+      } catch {
+        return [];
+      }
+    });
+    if (rows.length <= limit) return { sessions };
+    const lastRow = page[page.length - 1];
+    return { sessions, nextCursor: cursorOf(String(lastRow.created_at), String(lastRow.id)) };
   }
 
   /** The read, compare and write run in one `BEGIN IMMEDIATE` transaction, so another process cannot slip between. */

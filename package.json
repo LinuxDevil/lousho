@@ -540,6 +540,7 @@
     }
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "2.7.0",
     "undici": "^8.12.2",
     "yaml": "^2.9.1"
   },

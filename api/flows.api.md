@@ -75,6 +75,15 @@ export interface AgentStepNode extends NodeRunOptions {
 export function applyInputTransformation<T extends FlowDefinitionNode>(flowDef: T, transformFn: (node: T) => unknown): Promise<void>;
 
 // @public
+interface ApprovalBinding {
+    policyVersion: string;
+    resource: string;
+    sessionId?: string;
+    toolName: string;
+    turnId?: string;
+}
+
+// @public
 interface ApprovalCheckContext {
     messages: readonly Message[];
     principal?: Readonly<Principal>;
@@ -1014,6 +1023,7 @@ interface PendingApproval {
     agentId?: string;
     // (undocumented)
     args: Record<string, unknown>;
+    binding?: ApprovalBinding;
     // (undocumented)
     createdAt: string;
     expiresAt?: string;
