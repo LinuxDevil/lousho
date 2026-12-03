@@ -6609,15 +6609,15 @@ export interface RepeatConfig {
     repeat?: number;
 }
 
+// @public
+export function replaySession(store: SessionHistoryStore, id: string, options?: SessionReadEventsOptions): Promise<SessionReplay | undefined>;
+
 // @public (undocumented)
 type RequestPermissionOutcome = {
     outcome: 'cancelled';
 } | (SelectedPermissionOutcome & {
     outcome: 'selected';
 });
-
-// @public
-export function replaySession(store: SessionHistoryStore, id: string, options?: SessionReadEventsOptions): Promise<SessionReplay | undefined>;
 
 // @public
 export function resilientProvider(provider: LLMProvider, config: Pick<LLMProviderConfig, 'maxRetries' | 'timeout'>): LLMProvider;
@@ -7472,6 +7472,16 @@ export interface SessionHistoryStep {
     turn: number;
 }
 
+// @public
+export interface SessionHistoryStore extends SessionStore {
+    appendEvents(id: string, events: readonly SessionEventInput[]): Promise<SessionEvent[]>;
+    deleteTranscript(id: string): Promise<void>;
+    list(options?: SessionListOptions): Promise<SessionListPage>;
+    loadMetadata(id: string): Promise<SessionMetadata | undefined>;
+    readEvents(id: string, options?: SessionReadEventsOptions): Promise<SessionEvent[]>;
+    saveMetadata(id: string, metadata: SessionMetadataInput): Promise<SessionMetadata>;
+}
+
 // @public (undocumented)
 type SessionInfoUpdate = {
     title?: string | null;
@@ -7487,16 +7497,6 @@ type SessionListCapabilities = {
         [key: string]: unknown;
     } | null;
 };
-
-// @public
-export interface SessionHistoryStore extends SessionStore {
-    appendEvents(id: string, events: readonly SessionEventInput[]): Promise<SessionEvent[]>;
-    deleteTranscript(id: string): Promise<void>;
-    list(options?: SessionListOptions): Promise<SessionListPage>;
-    loadMetadata(id: string): Promise<SessionMetadata | undefined>;
-    readEvents(id: string, options?: SessionReadEventsOptions): Promise<SessionEvent[]>;
-    saveMetadata(id: string, metadata: SessionMetadataInput): Promise<SessionMetadata>;
-}
 
 // @public
 export interface SessionListOptions {
@@ -7518,9 +7518,6 @@ export interface SessionMcpPolicy {
     stdio?: boolean;
     workspaceExecutables?: boolean;
 }
-
-// @public (undocumented)
-type SessionModeId = string;
 
 // @public
 export interface SessionMetadata extends SessionMetadataInput {
@@ -7547,6 +7544,9 @@ export interface SessionMetadataInput {
     workspace?: string;
 }
 
+// @public (undocumented)
+type SessionModeId = string;
+
 // @public
 export interface SessionOptions {
     checkpointStore?: CheckpointStore;
@@ -7559,13 +7559,6 @@ export interface SessionOptions {
     turnHistoryLimit?: number;
     turnPolicy?: 'queue' | 'steer' | 'wait';
 }
-
-// @public (undocumented)
-type SessionResumeCapabilities = {
-    _meta?: {
-        [key: string]: unknown;
-    } | null;
-};
 
 // @public
 export interface SessionReadEventsOptions {
@@ -7617,6 +7610,13 @@ export interface SessionReplayUser extends SessionReplayBase {
     content: string | ContentPart[];
     kind: 'user';
 }
+
+// @public (undocumented)
+type SessionResumeCapabilities = {
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
 
 // @public
 export type SessionRunner = (input: Message[], signal?: AbortSignal, checkpoint?: SessionTurnOptions, call?: SessionTurnCall) => Promise<ExecutionResult>;
