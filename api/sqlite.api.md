@@ -5,6 +5,9 @@
 ```ts
 
 // @public
+const AGENT_EVENT_SCHEMA_VERSION: 1;
+
+// @public
 interface AgentConfig {
     // (undocumented)
     events?: unknown[];
@@ -28,6 +31,69 @@ interface AgentConfig {
     spanAttributes?: Readonly<Record<string, string | number>>;
     // (undocumented)
     tools?: Record<string, ToolConfiguration>;
+}
+
+// @public
+interface AgentDrift {
+    instructions: boolean;
+    model?: {
+        from?: string;
+        to?: string;
+    };
+    // (undocumented)
+    toolsAdded: string[];
+    toolsChanged: string[];
+    // (undocumented)
+    toolsRemoved: string[];
+}
+
+// @public
+interface AgentDriftEvent extends AgentEventBase<'agent.drift'>, AgentDrift {
+}
+
+// @public
+interface AgentErrorEvent extends AgentEventBase<'error'> {
+    // (undocumented)
+    error: AgentEventError;
+}
+
+// @public
+type AgentEvent = RunStartEvent | StepStartEvent | TextDeltaEvent | ObjectDeltaEvent | TextDoneEvent | ReasoningStartEvent | ReasoningDeltaEvent | ReasoningDoneEvent | ToolStartEvent | ToolResumeEvent | ToolPartialEvent | ToolDoneEvent | TodoUpdatedEvent | ToolErrorEvent | ApprovalRequestedEvent | PermissionDecisionEvent | StepDoneEvent | AgentErrorEvent | ProviderRetryEvent | ProviderFallbackEvent | CompactionStartEvent | CompactionDoneEvent | HealActionEvent | ContextClearedEvent | BudgetExceededEvent | InputQueuedEvent | InputSteeredEvent | InputAppliedEvent | GuardrailTrippedEvent | GuardrailRewroteEvent | AgentDriftEvent | HandoffEvent | RunDoneEvent;
+
+// @public
+interface AgentEventBase<TType extends string> {
+    runId: string;
+    seq: number;
+    subagent?: SubagentInfo;
+    timestamp: string;
+    type: TType;
+    v: typeof AGENT_EVENT_SCHEMA_VERSION;
+}
+
+// @public
+interface AgentEventError {
+    code?: string;
+    // (undocumented)
+    message: string;
+    // (undocumented)
+    name: string;
+}
+
+// @public
+interface AgentEventUsage {
+    completionTokens: number;
+    costPartial?: boolean;
+    costUsd?: number;
+    estimated: boolean;
+    hostedToolCalls?: Partial<Record<string, number>>;
+    // (undocumented)
+    inputTokens: number;
+    modelCalls?: number;
+    // (undocumented)
+    outputTokens: number;
+    promptTokens: number;
+    // (undocumented)
+    totalTokens: number;
 }
 
 // @public
@@ -95,6 +161,22 @@ interface ApprovalQuestion {
 }
 
 // @public
+interface ApprovalRequestedEvent extends AgentEventBase<'approval.requested'> {
+    // (undocumented)
+    approvalId: string;
+    // (undocumented)
+    args: Record<string, unknown>;
+    expiresAt?: string;
+    kind?: ApprovalKind;
+    question?: ApprovalQuestion;
+    signIn?: ApprovalSignIn;
+    // (undocumented)
+    toolCallId: string;
+    // (undocumented)
+    toolName: string;
+}
+
+// @public
 interface ApprovalSignIn {
     declined?: boolean;
     displayName?: string;
@@ -129,6 +211,23 @@ interface BestOfAllNode {
     // (undocumented)
     type: 'bestOfAll';
 }
+
+// @public
+interface BudgetExceeded {
+    // (undocumented)
+    limit: BudgetLimit;
+    // (undocumented)
+    max: number;
+    scope: 'run' | 'session';
+    value: number;
+}
+
+// @public
+interface BudgetExceededEvent extends AgentEventBase<'budget.exceeded'>, BudgetExceeded {
+}
+
+// @public
+type BudgetLimit = Exclude<keyof RunLimits, 'onExceeded'>;
 
 // @public
 interface Checkpoint {
@@ -222,6 +321,36 @@ interface CheckpointStore {
 // @public
 type CheckpointUsage = Pick<RunUsage, 'promptTokens' | 'completionTokens' | 'totalTokens'> & Partial<RunUsage>;
 
+// @public
+type CompactedProviderErrorCategory = 'rate-limit' | 'timeout' | 'context-length-exceeded' | 'quota-exceeded' | 'auth-failure' | 'model-unloaded' | 'unknown';
+
+// @public
+interface CompactionDoneEvent extends AgentEventBase<'compaction.done'> {
+    appliedStrategy?: string;
+    // (undocumented)
+    error?: {
+        message: string;
+    };
+    prunedToolCallIds: string[];
+    strategy: string;
+    summary?: boolean;
+    // (undocumented)
+    tokensAfter: number;
+    // (undocumented)
+    tokensBefore: number;
+    trigger?: 'manual';
+    unchanged?: boolean;
+}
+
+// @public
+interface CompactionStartEvent extends AgentEventBase<'compaction.start'> {
+    contextWindow: number;
+    strategy: string;
+    thresholdTokens: number;
+    tokensBefore: number;
+    trigger?: 'manual';
+}
+
 // @public (undocumented)
 interface ConditionNode {
     // (undocumented)
@@ -248,6 +377,13 @@ class Connection {
 
 // @public
 type ContentPart = TextContentPart | ImageContentPart | FileContentPart;
+
+// @public
+interface ContextClearedEvent extends AgentEventBase<'context.cleared'> {
+    messagesCleared: number;
+    // (undocumented)
+    sessionId: string;
+}
 
 // @public
 interface DelegatedUsage {
@@ -302,6 +438,9 @@ interface EvaluatorNode {
     // (undocumented)
     type: 'evaluator';
 }
+
+// @public
+type ExecutionFinishReason = GenerateResult['finishReason'] | 'awaiting-approval' | 'aborted' | 'max-steps' | 'output-invalid' | 'budget-exceeded' | 'guardrail';
 
 // @public
 interface ExecutionSnapshot {
@@ -433,6 +572,21 @@ interface ForEachNode {
 }
 
 // @public
+interface GenerateResult {
+    // (undocumented)
+    finishReason: 'stop' | 'length' | 'tool_calls' | 'content_filter' | 'error' | 'other';
+    hostedToolCalls?: HostedToolCall[];
+    // (undocumented)
+    rawResponse?: unknown;
+    reasoning?: ReasoningBlock[];
+    servedBy?: ServedBy;
+    // (undocumented)
+    text: string;
+    toolCalls?: ToolCall[];
+    usage?: ProviderUsage;
+}
+
+// @public
 interface GroupDecision {
     approved: boolean;
     args?: Record<string, unknown>;
@@ -444,6 +598,82 @@ interface GroupDecision {
 }
 
 // @public
+interface GuardrailRewroteEvent extends AgentEventBase<'guardrail.rewrote'>, GuardrailTrip {
+}
+
+// @public
+interface GuardrailTrip {
+    info?: GuardrailTripInfo;
+    // (undocumented)
+    kind: IoGuardrailKind;
+    // (undocumented)
+    name: string;
+    // (undocumented)
+    reason: string;
+    toolName?: string;
+}
+
+// @public
+type GuardrailTripInfo = {
+    category: 'pii';
+    matches: Array<{
+        type: PiiType;
+        start: number;
+        end: number;
+    }>;
+} | {
+    category: 'secret';
+    matches: Array<{
+        label: string;
+        start: number;
+        end: number;
+    }>;
+} | {
+    category: 'prompt-injection';
+    source: 'heuristic' | 'model';
+    signals: string[];
+} | {
+    category: 'moderation';
+    categories: ModerationCategory[];
+} | {
+    category: 'custom';
+    [key: string]: unknown;
+};
+
+// @public
+interface GuardrailTrippedEvent extends AgentEventBase<'guardrail.tripped'>, GuardrailTrip {
+}
+
+// @public
+interface HandoffEvent extends AgentEventBase<'handoff'> {
+    from: string;
+    to: string;
+    toolCallId: string;
+}
+
+// @public
+interface HealActionEvent extends AgentEventBase<'heal.action'> {
+    action: 'hint' | 'deny' | 'stop';
+    failure?: 'bad-input' | 'timeout' | 'missing-capability' | 'permission' | 'unknown';
+    reason: string;
+    toolName: string;
+}
+
+// @public
+interface HostedToolCall {
+    args: unknown;
+    // (undocumented)
+    id: string;
+    isError?: boolean;
+    name: string;
+    result?: unknown;
+    sources?: Array<{
+        url: string;
+        title?: string;
+    }>;
+}
+
+// @public
 interface ImageContentPart {
     // (undocumented)
     image: string | Uint8Array;
@@ -452,6 +682,32 @@ interface ImageContentPart {
     // (undocumented)
     type: 'image';
 }
+
+// @public
+interface InputAppliedEvent extends AgentEventBase<'input.applied'> {
+    // (undocumented)
+    id: string;
+    // (undocumented)
+    step: number;
+}
+
+// @public
+interface InputQueuedEvent extends AgentEventBase<'input.queued'> {
+    id: string;
+    text: string;
+}
+
+// @public
+interface InputSteeredEvent extends AgentEventBase<'input.steered'> {
+    id: string;
+    // (undocumented)
+    mode: 'immediate' | 'queued';
+    // (undocumented)
+    text: string;
+}
+
+// @public
+type IoGuardrailKind = 'input' | 'output' | 'tool';
 
 // @public
 interface LLMCallNode extends NodeRunOptions {
@@ -548,6 +804,9 @@ interface ModelUsage {
 }
 
 // @public
+type ModerationCategory = 'hate' | 'harassment' | 'self-harm' | 'sexual' | 'sexual-minors' | 'violence' | 'illicit';
+
+// @public
 interface NodeRetry {
     backoffMs?: number;
     maxAttempts: number;
@@ -610,6 +869,11 @@ interface OAuthTokenStore {
     setClient(provider: string, client: Record<string, unknown>): Promise<void>;
     // (undocumented)
     takePending(state: string): Promise<PendingSignIn | undefined>;
+}
+
+// @public
+interface ObjectDeltaEvent extends AgentEventBase<'object.delta'> {
+    object: unknown;
 }
 
 // @public (undocumented)
@@ -698,6 +962,41 @@ interface PendingSignIn {
 }
 
 // @public
+type PermissionAction = 'allow' | 'deny' | 'ask';
+
+// @public
+type PermissionDecision = PermissionAction | 'default';
+
+// @public
+interface PermissionDecisionEntry {
+    args?: Record<string, unknown>;
+    at: string;
+    // (undocumented)
+    decision: PermissionDecision;
+    hook?: string;
+    mode?: PermissionMode;
+    reason?: string;
+    rule?: {
+        index: number;
+        reason?: string;
+    };
+    // (undocumented)
+    toolCallId: string;
+    // (undocumented)
+    toolName: string;
+}
+
+// @public
+interface PermissionDecisionEvent extends AgentEventBase<'permission.decision'>, PermissionDecisionEntry {
+}
+
+// @public
+type PermissionMode = 'default' | 'plan' | 'acceptEdits' | 'dontAsk' | 'bypassPermissions';
+
+// @public
+type PiiType = 'email' | 'phone' | 'credit-card' | 'iban' | 'us-ssn' | 'ip-address';
+
+// @public
 interface Principal {
     authenticator: string;
     claims?: Readonly<Record<string, unknown>>;
@@ -705,6 +1004,30 @@ interface Principal {
     issuer?: string;
     // (undocumented)
     type: 'user' | 'service';
+}
+
+// @public
+interface ProviderFallbackEvent extends AgentEventBase<'provider.fallback'> {
+    // (undocumented)
+    error: {
+        message: string;
+    };
+    from: string;
+    fromModel?: string;
+    to: string;
+    toModel?: string;
+}
+
+// @public
+interface ProviderRetryEvent extends AgentEventBase<'provider.retry'> {
+    attempt: number;
+    delayMs: number;
+    error: {
+        message: string;
+        category?: CompactedProviderErrorCategory;
+    };
+    maxRetries: number;
+    provider: string;
 }
 
 // @public
@@ -748,6 +1071,22 @@ interface ReasoningBlock {
 }
 
 // @public
+interface ReasoningDeltaEvent extends AgentEventBase<'reasoning.delta'> {
+    // (undocumented)
+    text: string;
+}
+
+// @public
+interface ReasoningDoneEvent extends AgentEventBase<'reasoning.done'> {
+    // (undocumented)
+    text: string;
+    tokens?: number;
+}
+
+// @public
+type ReasoningStartEvent = AgentEventBase<'reasoning.start'>;
+
+// @public
 interface ResolvedApproval {
     // (undocumented)
     pending: PendingApproval;
@@ -763,6 +1102,35 @@ interface ReturnNode extends NodeRunOptions {
     type: 'return';
     // (undocumented)
     value?: unknown;
+}
+
+// @public
+interface RunDoneEvent extends AgentEventBase<'run.done'> {
+    finishReason: ExecutionFinishReason;
+    object?: unknown;
+    text: string;
+    usage?: AgentEventUsage;
+}
+
+// @public
+interface RunLimits {
+    maxCostUsd?: number;
+    maxDurationMs?: number;
+    // (undocumented)
+    maxInputTokens?: number;
+    // (undocumented)
+    maxOutputTokens?: number;
+    maxSteps?: number;
+    maxTokens?: number;
+    maxToolErrors?: number;
+    onExceeded?: 'stop' | 'throw';
+}
+
+// @public
+interface RunStartEvent extends AgentEventBase<'run.start'> {
+    agentId?: string;
+    // (undocumented)
+    agentName: string;
 }
 
 // @public
@@ -801,11 +1169,116 @@ interface SequenceNode extends NodeRunOptions {
 }
 
 // @public
+interface ServedBy {
+    model?: string;
+    // (undocumented)
+    provider: string;
+}
+
+// @public
+interface SessionAgentRef {
+    name: string;
+    version?: string;
+}
+
+// @public
+interface SessionEvent {
+    event: SessionEventPayload;
+    id: string;
+    schemaVersion: number;
+    sequence: number;
+    sessionId: string;
+    source: SessionEventSource;
+    timestamp: string;
+    turnId?: string;
+}
+
+// @public
+interface SessionEventInput {
+    event: SessionEventPayload;
+    id: string;
+    source?: SessionEventSource;
+    timestamp?: string;
+    turnId?: string;
+}
+
+// @public
+type SessionEventPayload = AgentEvent | SessionUserMessage;
+
+// @public
+type SessionEventSource = 'native' | 'acp' | 'mcp' | 'verification' | 'orchestrator';
+
+// @public
+type SessionHistoryCoverage = 'complete' | 'none' | 'partial';
+
+// @public
+interface SessionHistoryStore extends SessionStore {
+    appendEvents(id: string, events: readonly SessionEventInput[]): Promise<SessionEvent[]>;
+    deleteTranscript(id: string): Promise<void>;
+    list(options?: SessionListOptions): Promise<SessionListPage>;
+    loadMetadata(id: string): Promise<SessionMetadata | undefined>;
+    readEvents(id: string, options?: SessionReadEventsOptions): Promise<SessionEvent[]>;
+    saveMetadata(id: string, metadata: SessionMetadataInput): Promise<SessionMetadata>;
+}
+
+// @public
+interface SessionListOptions {
+    cursor?: string;
+    limit?: number;
+    owner?: string;
+}
+
+// @public
+interface SessionListPage {
+    nextCursor?: string;
+    sessions: SessionMetadata[];
+}
+
+// @public
+interface SessionMetadata extends SessionMetadataInput {
+    createdAt: string;
+    history: SessionHistoryCoverage;
+    id: string;
+    lastSequence: number;
+    schemaVersion: number;
+    status: SessionStatus;
+    updatedAt: string;
+}
+
+// @public
+interface SessionMetadataInput {
+    agent?: SessionAgentRef;
+    cwd?: string;
+    mode?: string;
+    model?: string;
+    owner?: string;
+    parentId?: string;
+    policyVersion?: string;
+    status?: SessionStatus;
+    title?: string;
+    workspace?: string;
+}
+
+// @public
+interface SessionReadEventsOptions {
+    afterSequence?: number;
+}
+
+// @public
+type SessionStatus = 'active' | 'closed';
+
+// @public
 interface SessionStore {
     delete(id: string): Promise<void>;
     load(id: string): Promise<Message[] | undefined>;
     save(id: string, messages: readonly Message[]): Promise<void>;
     saveIf?(id: string, expectedRevision: string, messages: readonly Message[]): Promise<boolean>;
+}
+
+// @public
+interface SessionUserMessage {
+    content: string | ContentPart[];
+    type: 'user.message';
 }
 
 // @public
@@ -840,7 +1313,7 @@ export class SqliteStore {
     readonly connection: Connection;
     get path(): string;
     prune(input: PruneOptions): PruneResult;
-    readonly sessions: SessionStore;
+    readonly sessions: SessionHistoryStore;
     readonly tokens: OAuthTokenStore;
 }
 
@@ -869,6 +1342,14 @@ interface SqlStatement {
 type SqlValue = string | number | Uint8Array | null;
 
 // @public
+interface StepDoneEvent extends AgentEventBase<'step.done'> {
+    finishReason: ExecutionFinishReason | 'steered';
+    // (undocumented)
+    step: number;
+    usage?: AgentEventUsage;
+}
+
+// @public
 interface StepNode {
     // (undocumented)
     agent: string;
@@ -879,6 +1360,12 @@ interface StepNode {
 }
 
 // @public
+interface StepStartEvent extends AgentEventBase<'step.start'> {
+    // (undocumented)
+    step: number;
+}
+
+// @public
 interface StepUsage {
     costUsd?: number;
     estimated: boolean;
@@ -886,6 +1373,15 @@ interface StepUsage {
     step: number;
     // (undocumented)
     usage: Usage;
+}
+
+// @public
+interface SubagentInfo {
+    depth: number;
+    description?: string;
+    name: string;
+    parent?: SubagentInfo;
+    toolCallId: string;
 }
 
 // @public
@@ -915,6 +1411,18 @@ interface TextContentPart {
 }
 
 // @public
+interface TextDeltaEvent extends AgentEventBase<'text.delta'> {
+    // (undocumented)
+    text: string;
+}
+
+// @public
+interface TextDoneEvent extends AgentEventBase<'text.done'> {
+    // (undocumented)
+    text: string;
+}
+
+// @public
 interface ThrowNode extends NodeRunOptions {
     // (undocumented)
     id?: string;
@@ -922,6 +1430,36 @@ interface ThrowNode extends NodeRunOptions {
     message?: string;
     // (undocumented)
     type: 'throw';
+}
+
+// @public
+interface Todo {
+    content: string;
+    id: string;
+    // (undocumented)
+    status: TodoStatus;
+}
+
+// @public
+interface TodoListResult {
+    // (undocumented)
+    counts: Record<TodoStatus, number> & {
+        total: number;
+    };
+    // (undocumented)
+    todos: Todo[];
+}
+
+// @public
+type TodoStatus = 'pending' | 'in_progress' | 'completed';
+
+// @public
+interface TodoUpdatedEvent extends AgentEventBase<'todo.updated'> {
+    // (undocumented)
+    counts: TodoListResult['counts'];
+    // (undocumented)
+    todos: Todo[];
+    toolCallId: string;
 }
 
 // @public
@@ -970,6 +1508,32 @@ interface ToolConfiguration {
     tool: string;
 }
 
+// @public
+interface ToolDoneEvent extends AgentEventBase<'tool.done'> {
+    durationMs: number;
+    executedBy?: 'provider';
+    parentToolCallId?: string;
+    replacedByHook?: string;
+    result: unknown;
+    // (undocumented)
+    toolCallId: string;
+    // (undocumented)
+    toolName: string;
+}
+
+// @public
+interface ToolErrorEvent extends AgentEventBase<'tool.error'> {
+    durationMs: number;
+    // (undocumented)
+    error: AgentEventError;
+    executedBy?: 'provider';
+    parentToolCallId?: string;
+    // (undocumented)
+    toolCallId: string;
+    // (undocumented)
+    toolName: string;
+}
+
 // @public (undocumented)
 interface ToolNode {
     // (undocumented)
@@ -978,6 +1542,39 @@ interface ToolNode {
     toolOptions: Record<string, unknown>;
     // (undocumented)
     type: 'tool';
+}
+
+// @public
+interface ToolPartialEvent extends AgentEventBase<'tool.partial'> {
+    index: number;
+    output: unknown;
+    parentToolCallId?: string;
+    // (undocumented)
+    toolCallId: string;
+    // (undocumented)
+    toolName: string;
+}
+
+// @public
+interface ToolResumeEvent extends AgentEventBase<'tool.resume'> {
+    args: Record<string, unknown>;
+    executedBy?: 'provider';
+    // (undocumented)
+    toolCallId: string;
+    // (undocumented)
+    toolName: string;
+}
+
+// @public
+interface ToolStartEvent extends AgentEventBase<'tool.start'> {
+    args: Record<string, unknown>;
+    executedBy?: 'provider';
+    parentToolCallId?: string;
+    rawArgs?: string;
+    // (undocumented)
+    toolCallId: string;
+    // (undocumented)
+    toolName: string;
 }
 
 // @public (undocumented)

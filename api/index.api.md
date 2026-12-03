@@ -3219,15 +3219,27 @@ export interface FileSearchOptions {
 }
 
 // @public
-export class FileSessionStore implements SessionStore {
+export class FileSessionStore implements SessionHistoryStore {
     constructor(dir: string, options?: FileSessionStoreOptions);
+    // (undocumented)
+    appendEvents(id: string, events: readonly SessionEventInput[]): Promise<SessionEvent[]>;
     // (undocumented)
     delete(id: string): Promise<void>;
     // (undocumented)
+    deleteTranscript(id: string): Promise<void>;
+    // (undocumented)
+    list(options?: SessionListOptions): Promise<SessionListPage>;
+    // (undocumented)
     load(id: string): Promise<Message[] | undefined>;
+    // (undocumented)
+    loadMetadata(id: string): Promise<SessionMetadata | undefined>;
+    // (undocumented)
+    readEvents(id: string, options?: SessionReadEventsOptions): Promise<SessionEvent[]>;
     // (undocumented)
     save(id: string, messages: readonly Message[]): Promise<void>;
     saveIf(id: string, expectedRevision: string, messages: readonly Message[]): Promise<boolean>;
+    // (undocumented)
+    saveMetadata(id: string, metadata: SessionMetadataInput): Promise<SessionMetadata>;
 }
 
 // @public
@@ -4357,6 +4369,9 @@ export function isRetryableError(error: Error): boolean;
 
 // @public
 export function isRetryableProviderError(error: unknown): boolean;
+
+// @public
+export function isSessionHistoryStore(store: SessionStore): store is SessionHistoryStore;
 
 // @public
 export function isStepEvent(event: AgentEvent): event is StepStartEvent | StepDoneEvent;
@@ -6602,6 +6617,9 @@ type RequestPermissionOutcome = {
 });
 
 // @public
+export function replaySession(store: SessionHistoryStore, id: string, options?: SessionReadEventsOptions): Promise<SessionReplay | undefined>;
+
+// @public
 export function resilientProvider(provider: LLMProvider, config: Pick<LLMProviderConfig, 'maxRetries' | 'timeout'>): LLMProvider;
 
 // @public
@@ -7246,6 +7264,9 @@ export interface ServeMcpOptions {
 }
 
 // @public
+export const SESSION_HISTORY_SCHEMA_VERSION: 1;
+
+// @public
 export interface SessionAccessRequest {
     // (undocumented)
     action: SessionAction;
@@ -7263,6 +7284,12 @@ type SessionAdditionalDirectoriesCapabilities = {
         [key: string]: unknown;
     } | null;
 };
+
+// @public
+export interface SessionAgentRef {
+    name: string;
+    version?: string;
+}
 
 // @public
 export class SessionAwaitingApprovalError extends SDKError {
@@ -7394,11 +7421,41 @@ type SessionDeleteCapabilities = {
 };
 
 // @public
+export interface SessionEvent {
+    event: SessionEventPayload;
+    id: string;
+    schemaVersion: number;
+    sequence: number;
+    sessionId: string;
+    source: SessionEventSource;
+    timestamp: string;
+    turnId?: string;
+}
+
+// @public
+export interface SessionEventInput {
+    event: SessionEventPayload;
+    id: string;
+    source?: SessionEventSource;
+    timestamp?: string;
+    turnId?: string;
+}
+
+// @public
+export type SessionEventPayload = AgentEvent | SessionUserMessage;
+
+// @public
+export type SessionEventSource = 'native' | 'acp' | 'mcp' | 'verification' | 'orchestrator';
+
+// @public
 export interface SessionForkOptions {
     fromStep: number;
     id?: string;
     patch?: Pick<ForkPatch, 'toolResult'>;
 }
+
+// @public
+export type SessionHistoryCoverage = 'complete' | 'none' | 'partial';
 
 // @public
 export interface SessionHistoryStep {
@@ -7432,6 +7489,29 @@ type SessionListCapabilities = {
 };
 
 // @public
+export interface SessionHistoryStore extends SessionStore {
+    appendEvents(id: string, events: readonly SessionEventInput[]): Promise<SessionEvent[]>;
+    deleteTranscript(id: string): Promise<void>;
+    list(options?: SessionListOptions): Promise<SessionListPage>;
+    loadMetadata(id: string): Promise<SessionMetadata | undefined>;
+    readEvents(id: string, options?: SessionReadEventsOptions): Promise<SessionEvent[]>;
+    saveMetadata(id: string, metadata: SessionMetadataInput): Promise<SessionMetadata>;
+}
+
+// @public
+export interface SessionListOptions {
+    cursor?: string;
+    limit?: number;
+    owner?: string;
+}
+
+// @public
+export interface SessionListPage {
+    nextCursor?: string;
+    sessions: SessionMetadata[];
+}
+
+// @public
 export interface SessionMcpPolicy {
     localNetwork?: boolean;
     reservedNames?: readonly string[];
@@ -7441,6 +7521,31 @@ export interface SessionMcpPolicy {
 
 // @public (undocumented)
 type SessionModeId = string;
+
+// @public
+export interface SessionMetadata extends SessionMetadataInput {
+    createdAt: string;
+    history: SessionHistoryCoverage;
+    id: string;
+    lastSequence: number;
+    schemaVersion: number;
+    status: SessionStatus;
+    updatedAt: string;
+}
+
+// @public
+export interface SessionMetadataInput {
+    agent?: SessionAgentRef;
+    cwd?: string;
+    mode?: string;
+    model?: string;
+    owner?: string;
+    parentId?: string;
+    policyVersion?: string;
+    status?: SessionStatus;
+    title?: string;
+    workspace?: string;
+}
 
 // @public
 export interface SessionOptions {
@@ -7463,6 +7568,57 @@ type SessionResumeCapabilities = {
 };
 
 // @public
+export interface SessionReadEventsOptions {
+    afterSequence?: number;
+}
+
+// @public
+export interface SessionReplay {
+    history: SessionHistoryCoverage;
+    items: SessionReplayItem[];
+    metadata: SessionMetadata;
+}
+
+// @public
+export interface SessionReplayAgent extends SessionReplayBase {
+    kind: 'agent';
+    text: string;
+}
+
+// @public
+export interface SessionReplayBase {
+    eventId: string;
+    sequence: number;
+    turnId?: string;
+}
+
+// @public
+export type SessionReplayItem = SessionReplayUser | SessionReplayAgent | SessionReplayThought | SessionReplayTool;
+
+// @public
+export interface SessionReplayThought extends SessionReplayBase {
+    kind: 'thought';
+    text: string;
+}
+
+// @public
+export interface SessionReplayTool extends SessionReplayBase {
+    args: Record<string, unknown>;
+    error?: AgentEventError;
+    kind: 'tool';
+    result?: unknown;
+    status: 'completed' | 'failed';
+    toolCallId: string;
+    toolName: string;
+}
+
+// @public
+export interface SessionReplayUser extends SessionReplayBase {
+    content: string | ContentPart[];
+    kind: 'user';
+}
+
+// @public
 export type SessionRunner = (input: Message[], signal?: AbortSignal, checkpoint?: SessionTurnOptions, call?: SessionTurnCall) => Promise<ExecutionResult>;
 
 // @public
@@ -7475,6 +7631,9 @@ interface SessionSendOptions {
 
 // @public
 export type SessionSpawner = (options: SessionOptions) => AgentSession;
+
+// @public
+export type SessionStatus = 'active' | 'closed';
 
 // @public
 export interface SessionStore {
@@ -7572,6 +7731,12 @@ type SessionUpdate = (ContentChunk & {
 }) | (CompactionSummaryChunk & {
     sessionUpdate: 'compaction_summary_chunk';
 });
+
+// @public
+export interface SessionUserMessage {
+    content: string | ContentPart[];
+    type: 'user.message';
+}
 
 // @public
 export function setTokenEstimator(estimator?: TokenEstimator): void;

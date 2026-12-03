@@ -106,6 +106,25 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE leases ADD COLUMN pid_start TEXT;
   ALTER TABLE leases ADD COLUMN ttl_ms INTEGER;
   `,
+  `
+  CREATE TABLE session_meta (
+    id TEXT PRIMARY KEY,
+    owner TEXT,
+    payload TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX session_meta_owner ON session_meta (owner, created_at, id);
+  CREATE INDEX session_meta_updated_at ON session_meta (updated_at);
+  CREATE TABLE session_events (
+    session_id TEXT NOT NULL,
+    sequence INTEGER NOT NULL,
+    event_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (session_id, sequence),
+    UNIQUE (session_id, event_id)
+  );
+  `,
 ];
 
 function readVersion(db: SqlDatabase): number {

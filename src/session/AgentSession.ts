@@ -17,6 +17,7 @@ import type { ApprovalKind } from '../execution/ApprovalGate';
 import { ConfigurationError, LLMProviderError, SDKError, SessionAwaitingApprovalError } from '../execution/errors';
 import { streamSessionTurn } from './sessionStream';
 import { MemorySessionStore, assertSessionId, transcriptRevision, type SessionStore } from './sessionStore';
+import { isSessionHistoryStore } from './sessionHistory';
 import { encodeBytes } from '../storage/jsonBytes';
 import { addSpent, runSpent, sessionSpent, type BudgetSpent, type RunLimits, type SessionBudget } from '../execution/budget';
 import { restoreRunUsage } from '../execution/runUsage';
@@ -887,7 +888,7 @@ export class AgentSession<TObject = unknown> {
       if (this.checkpointStore) await this.discardUnreadable();
       await this.checkpointStore?.delete(pausedTurnKey(this.id));
       markInMemoryPause(this.store, this.id, undefined);
-      await this.store.delete(this.id);
+      await (isSessionHistoryStore(this.store) ? this.store.deleteTranscript(this.id) : this.store.delete(this.id));
       const messagesCleared = this.transcript.length;
       this.transcript = [];
       this.turnIndex = undefined;
