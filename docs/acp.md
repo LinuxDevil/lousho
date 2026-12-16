@@ -134,17 +134,21 @@ By default the agent reads files and runs commands with its own tools
 through the editor instead, from its session's `context.client`:
 
 ```ts
+import * as readline from 'node:readline';
 import { createAcpFsTools, createAcpTerminalTools, createAgent, NodeWorkspace, serveAcp } from 'lousho';
 
 await serveAcp({
   factory: ({ workspace, client }) => createAgent({
-    provider,
+    model: 'openai/gpt-4o-mini',
     tools: [
       ...createAcpFsTools(client, new NodeWorkspace({ root: workspace.cwd })),
       ...createAcpTerminalTools(client),
     ],
   }),
-}, { input, write });
+}, {
+  input: readline.createInterface({ input: process.stdin }),
+  write: (line) => process.stdout.write(`${line}\n`),
+});
 ```
 
 - `createAcpFsTools()` gives the usual file tools. When the editor advertised
