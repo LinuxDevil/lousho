@@ -93,10 +93,10 @@ test('SES-04 a session recorded by one connection is listed, then loaded with it
     expect(listed.result).toEqual({ sessions: [{ sessionId, cwd: root, title: 'What does hola mean?', updatedAt: expect.any(String) }] });
     const before = b.received.length;
     const loaded = await b.call('session/load', { sessionId, cwd: root, mcpServers: [] });
-    expect(loaded.result).toEqual({});
+    expect(loaded.result).toEqual(expect.objectContaining({ modes: expect.objectContaining({ currentModeId: 'default' }) }));
     const replay = b.received.slice(before);
     // Every replayed update comes before the response.
-    expect(replay.at(-1)?.result).toEqual({});
+    expect(replay.at(-1)?.result).toEqual(loaded.result);
     const updates = sessionUpdates(replay, sessionId);
     expect(updates.map((update) => update.sessionUpdate)).toEqual(['user_message_chunk', 'tool_call', 'agent_message_chunk']);
     expect(updates[0]).toMatchObject({ content: { type: 'text', text: 'What does hola mean?\nBe brief.' } });
@@ -130,7 +130,7 @@ test('SES-05 session/resume reattaches without replaying history', async () => {
   const b = connectAcp(second.agent);
   try {
     const before = b.received.length;
-    expect((await b.call('session/resume', { sessionId, cwd: root })).result).toEqual({});
+    expect((await b.call('session/resume', { sessionId, cwd: root })).result).toEqual(expect.objectContaining({ modes: expect.objectContaining({ currentModeId: 'default' }) }));
     expect(sessionUpdates(b.received.slice(before), sessionId)).toEqual([]);
     expect((await b.call('session/prompt', prompt(sessionId, 'Which word?'))).result).toEqual({ stopReason: 'end_turn' });
     expect(JSON.stringify(second.provider.calls[0]!.messages)).toContain('Remember the word kiwi.');
@@ -186,7 +186,7 @@ test('SES-06 factory mode lists and opens only unowned sessions in the cwd they 
     await (store.sessions as SessionHistoryStore).saveMetadata('sdk-session', {});
     expect((await client.call('session/delete', { sessionId: 'sdk-session' })).error).toMatchObject({ code: -32002 });
     expect(await (store.sessions as SessionHistoryStore).loadMetadata('owned-session')).toMatchObject({ owner: 'user-1' });
-    expect((await client.call('session/load', { sessionId: inRoot, cwd: root, mcpServers: [] })).result).toEqual({});
+    expect((await client.call('session/load', { sessionId: inRoot, cwd: root, mcpServers: [] })).result).toEqual(expect.objectContaining({ modes: expect.objectContaining({ currentModeId: 'default' }) }));
   } finally {
     await client.end();
   }

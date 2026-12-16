@@ -16,11 +16,13 @@ import type {
   PromptResponse,
   SessionInfo,
   SessionUpdate,
+  SetSessionConfigOptionResponse,
 } from '@agentclientprotocol/sdk';
 import { awaitSignInGate } from '../oauth/signInPending';
 import { createAgentConfigOf, type SimpleAgent } from '../createAgent';
 import type { AgentEvent, AgentEventOf } from '../execution/agentEvents';
 import type { ApprovalBinding } from '../execution/ApprovalGate';
+import { stricterPermissionMode, type PermissionMode } from '../execution/permissions';
 import { getModelInfo } from '../models/registry';
 import type { AgentSession } from '../session/AgentSession';
 import { assertSessionId } from '../session/sessionId';
@@ -32,6 +34,7 @@ import { VERSION } from '../version';
 import { verifyWorkspace, type VerifyWorkspaceOptions, type WorkspaceVerificationReport } from '../execution/verifyWorkspace';
 import { SDKError } from '../execution/errors';
 import { AcpHistory, replayUpdateOf } from './acpHistory';
+import { configOptionsOf, isModeWithin, MODE_CONFIG_ID, modeStateOf, modesWithin } from './acpModes';
 import { PROMPT_CAPABILITIES, promptText } from './acpPrompt';
 import { sessionUpdateOf, STOP_REASONS, textContent, ToolCallLifecycle, toolKind, toolOutput, type UpdateContext } from './acpUpdates';
 import type { AcpAgentFactory, AgentSessionContext, SessionMcpPolicy } from './sessionContext';
@@ -79,6 +82,8 @@ interface AcpSession extends SessionLifecycle {
   history?: AcpHistory;
   /** The prompt it is running, settled once the reply is ready. */
   running?: Promise<unknown>;
+  /** The agent's own permission mode: the widest mode the client may pick. */
+  ceiling: PermissionMode;
 }
 type OpenMode = 'new' | 'load' | 'resume';
 type Paused = AgentEventOf<'approval.requested'>;
@@ -163,6 +168,8 @@ class AcpConnection {
     [AGENT_METHODS.session_close, (params) => this.closeOne(params)],
     [AGENT_METHODS.session_list, (params) => this.list(params)],
     [AGENT_METHODS.session_delete, (params) => this.deleteOne(params)],
+    [AGENT_METHODS.session_set_config_option, (params) => this.setConfigOption(params)],
+    [AGENT_METHODS.session_set_mode, (params) => this.setMode(params)],
   ]);
   private readonly notifications = new Map<string, (params: Json) => void>([
     [AGENT_METHODS.session_cancel, (params) => {
@@ -267,8 +274,42 @@ class AcpConnection {
   private async newSession(params: Json): Promise<NewSessionResponse> {
     const cwd = this.workspaceOf(params);
     const sessionId = `acp-${newId()}`;
-    await this.open(sessionId, cwd, params, 'new');
-    return { sessionId };
+    const session = await this.open(sessionId, cwd, params, 'new');
+    return { sessionId, ...this.modesOf(session) };
+  }
+
+  /** The session's modes, as config options and as legacy modes. */
+  private modesOf(session: AcpSession): Pick<NewSessionResponse, 'modes' | 'configOptions'> {
+    const current = session.sdk.permissionMode;
+    return { configOptions: configOptionsOf(current, session.ceiling), modes: modeStateOf(current, session.ceiling) };
+  }
+
+  /** Switches the session's permission mode from its next tool call, and records it with the session. */
+  private switchMode(session: AcpSession, mode: unknown, method: string): void {
+    if (!isModeWithin(mode, session.ceiling)) {
+      throw new RpcError(-32602, `${method}: mode must be one of ${modesWithin(session.ceiling).map((id) => `'${id}'`).join(', ')}.`);
+    }
+    if (mode === session.sdk.permissionMode) return;
+    session.sdk.setPermissionMode(mode);
+    // A write that fails surfaces when the next prompt flushes the history.
+    session.history?.metadata({ mode });
+  }
+
+  /** `session/set_config_option`: the only option is the permission mode. */
+  private setConfigOption(params: Json): SetSessionConfigOptionResponse {
+    const [, session] = this.sessionOf(params);
+    const method = AGENT_METHODS.session_set_config_option;
+    if (params.configId !== MODE_CONFIG_ID) throw new RpcError(-32602, `${method}: unknown config option ${JSON.stringify(params.configId)}.`);
+    if (params.type === 'boolean') throw new RpcError(-32602, `${method}: '${MODE_CONFIG_ID}' is a select option, not a boolean.`);
+    this.switchMode(session, params.value, method);
+    return { configOptions: this.modesOf(session).configOptions! };
+  }
+
+  /** `session/set_mode`: the legacy way to switch the permission mode. */
+  private setMode(params: Json): Json {
+    const [, session] = this.sessionOf(params);
+    this.switchMode(session, params.modeId, AGENT_METHODS.session_set_mode);
+    return {};
   }
 
   /**
@@ -293,11 +334,17 @@ class AcpConnection {
       }
       const { store, verification } = this.options;
       const sdk = agent.session(store ? { id: sessionId, store } : { id: sessionId });
+      const ceiling = sdk.permissionMode;
+      // A stored mode comes back only as far as the agent's own mode allows today.
+      const restored = stored?.mode !== undefined && isModeWithin(stored.mode, 'bypassPermissions')
+        ? stricterPermissionMode(stored.mode, ceiling)
+        : ceiling;
+      if (restored !== ceiling) sdk.setPermissionMode(restored);
       const durable = this.durable();
       const history = durable && new AcpHistory(durable, sessionId, stored?.title !== undefined);
       if (history) {
         const model = createAgentConfigOf(agent)?.model;
-        history.metadata({ cwd, status: 'active', ...(typeof model === 'string' && { model }) });
+        history.metadata({ cwd, status: 'active', mode: restored, ...(typeof model === 'string' && { model }) });
         await history.flush();
       }
       const session: AcpSession = Object.assign(lifecycle, {
@@ -307,6 +354,7 @@ class AcpConnection {
         verification: typeof verification === 'function' ? verification(context) : verification,
         updates: { contextWindow: contextWindowOf(agent) },
         tools: new ToolCallLifecycle(),
+        ceiling,
         ...(history && { history }),
       });
       if (this.closing) throw new RpcError(-32603, 'The ACP connection is closing.');
@@ -355,8 +403,8 @@ class AcpConnection {
     }
     this.opening.add(sessionId);
     try {
-      await this.open(sessionId, cwd, params, mode, await this.storedSession(store, sessionId, cwd, method));
-      return {};
+      const session = await this.open(sessionId, cwd, params, mode, await this.storedSession(store, sessionId, cwd, method));
+      return this.modesOf(session);
     } finally {
       this.opening.delete(sessionId);
     }

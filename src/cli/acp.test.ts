@@ -204,7 +204,7 @@ test('lousho acp --sessions keeps coding sessions across restarts: listed, loade
 
   const second = acpProcess([fixture, '--coding', '--sessions', sessions], mockModel(['unused']));
   expect((await second.call('session/list', { cwd: roots[0] })).result).toMatchObject({ sessions: [{ sessionId, cwd: roots[0], title: 'Say something.' }] });
-  expect((await second.call('session/load', { sessionId, cwd: roots[0], mcpServers: [] })).result).toEqual({});
+  expect((await second.call('session/load', { sessionId, cwd: roots[0], mcpServers: [] })).result).toHaveProperty('configOptions');
   const replayed = second.messages.filter((m) => m.method === 'session/update' && m.params.sessionId === sessionId).map((m) => m.params.update);
   expect(replayed).toMatchObject([
     { sessionUpdate: 'user_message_chunk', content: { text: 'Say something.' } },

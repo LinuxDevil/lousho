@@ -82,7 +82,7 @@ test('ACP-02 unknown requests get -32601, unknown notifications are ignored, and
   const client = connectAcp(agent);
   const factory = connectAcp({ factory: () => createAgent({ provider: mockModel([]) }), mcp: {} });
   try {
-    for (const method of ['session/load', 'session/set_mode', 'session/list', 'authenticate', 'lousho/unknown', '_lousho.com/unknown', 'constructor', 'toString', '__proto__']) {
+    for (const method of ['session/load', 'session/list', 'authenticate', 'lousho/unknown', '_lousho.com/unknown', 'constructor', 'toString', '__proto__']) {
       expect((await client.call(method, { sessionId: 'x' })).error).toMatchObject({ code: -32601 });
     }
     client.send({ method: 'lousho/unknown_notice', params: { anything: true } });
