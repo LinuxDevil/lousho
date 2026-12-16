@@ -1,7 +1,13 @@
 import type {
   ClientConnection,
+  CloseSessionRequest,
+  CloseSessionResponse,
+  DeleteSessionRequest,
+  DeleteSessionResponse,
   InitializeRequest,
   InitializeResponse,
+  ListSessionsRequest,
+  ListSessionsResponse,
   LoadSessionRequest,
   LoadSessionResponse,
   NewSessionRequest,
@@ -10,6 +16,8 @@ import type {
   PromptResponse,
   RequestPermissionRequest,
   RequestPermissionResponse,
+  ResumeSessionRequest,
+  ResumeSessionResponse,
   SessionNotification,
 } from '@agentclientprotocol/sdk';
 import { randomUUID } from 'node:crypto';
@@ -69,6 +77,31 @@ export type AcpRemoteSession = {
   prompt(prompt: string | ContentBlock[], options?: { signal?: AbortSignal }): Promise<AcpPromptResult>;
   /** Sends `session/cancel` and cancels pending permission requests. */
   cancel(): Promise<void>;
+  /**
+   * Ends the session here: cancels its turn, waits for it to end (at most `shutdownTimeoutMs`), and sends
+   * `session/close` when the agent advertises it, so the agent frees what the session holds. Repeated calls are no-ops.
+   */
+  close(): Promise<void>;
+};
+
+/** One session an agent lists (`session/list`). */
+export type AcpSessionSummary = {
+  /** The agent's session id: pass it to `loadSession()`, `resumeSession()` or `deleteSession()`. */
+  remoteSessionId: string;
+  /** Absolute working directory of the session. */
+  cwd: string;
+  /** Human-readable title, when the agent has one. */
+  title?: string;
+  /** ISO 8601 time of its last activity, when the agent reports it. */
+  updatedAt?: string;
+};
+
+/** One page of `session/list`. */
+export type AcpSessionPage = {
+  /** The sessions on this page. */
+  sessions: AcpSessionSummary[];
+  /** Pass as `cursor` for the next page; absent on the last page. */
+  nextCursor?: string;
 };
 
 type SessionState = {
@@ -77,12 +110,17 @@ type SessionState = {
   turn: Promise<unknown> | undefined;
   cancelled: boolean;
   approvals: Set<AbortController>;
+  closed?: Promise<void>;
 };
 
 type RequestMap = {
   initialize: [InitializeRequest, InitializeResponse];
   'session/new': [NewSessionRequest, NewSessionResponse];
   'session/load': [LoadSessionRequest, LoadSessionResponse];
+  'session/resume': [ResumeSessionRequest, ResumeSessionResponse];
+  'session/list': [ListSessionsRequest, ListSessionsResponse];
+  'session/close': [CloseSessionRequest, CloseSessionResponse];
+  'session/delete': [DeleteSessionRequest, DeleteSessionResponse];
   'session/prompt': [PromptRequest, PromptResponse];
 };
 
@@ -227,21 +265,90 @@ export class AcpClient {
     return this.attach(this.register(remoteId));
   }
 
-  /** Loads an existing agent session (`session/load`); only when the agent advertises `loadSession`. */
-  async loadSession(params: { remoteSessionId: string; cwd: string; mcpServers?: McpServer[] }): Promise<AcpRemoteSession> {
-    const method = this.sdk.methods.agent.session.load;
+  /** Loads an existing agent session (`session/load`); only when the agent advertises `loadSession`. Its replayed history arrives as events. */
+  loadSession(params: { remoteSessionId: string; cwd: string; mcpServers?: McpServer[] }): Promise<AcpRemoteSession> {
+    return this.reopen(this.sdk.methods.agent.session.load, this.agentCapabilities.loadSession === true, params);
+  }
+
+  /** Reattaches to an existing agent session without replaying its history (`session/resume`); only when the agent advertises it. */
+  resumeSession(params: { remoteSessionId: string; cwd: string; mcpServers?: McpServer[] }): Promise<AcpRemoteSession> {
+    return this.reopen(this.sdk.methods.agent.session.resume, this.agentCapabilities.sessionCapabilities?.resume != null, params);
+  }
+
+  /** Lists the agent's sessions (`session/list`), one page at a time; only when the agent advertises it. */
+  async listSessions(params: { cwd?: string; cursor?: string } = {}): Promise<AcpSessionPage> {
+    const method = this.sdk.methods.agent.session.list;
+    this.supports(method, this.agentCapabilities.sessionCapabilities?.list != null);
+    const response = await this.call(method, { ...(params.cwd !== undefined && { cwd: params.cwd }), ...(params.cursor !== undefined && { cursor: params.cursor }) }, this.definition.requestTimeoutMs);
+    const raw: unknown = (response as Partial<ListSessionsResponse> | null)?.sessions;
+    if (!Array.isArray(raw)) throw this.error('protocol_error', `ACP agent '${this.agentId}' answered ${method} without a session list.`, method);
+    const sessions = raw.flatMap((info: unknown): AcpSessionSummary[] => {
+      const { sessionId, cwd, title, updatedAt } = (info ?? {}) as Record<string, unknown>;
+      if (typeof sessionId !== 'string' || !sessionId || typeof cwd !== 'string' || !cwd) return [];
+      return [{
+        remoteSessionId: sessionId,
+        cwd,
+        ...(typeof title === 'string' && { title: this.redact(title) }),
+        ...(typeof updatedAt === 'string' && { updatedAt }),
+      }];
+    });
+    const nextCursor: unknown = (response as Partial<ListSessionsResponse>).nextCursor;
+    return { sessions, ...(typeof nextCursor === 'string' && nextCursor !== '' && { nextCursor }) };
+  }
+
+  /** Deletes one of the agent's sessions (`session/delete`); only when the agent advertises it and the session is not open here. */
+  async deleteSession(remoteSessionId: string): Promise<void> {
+    const method = this.sdk.methods.agent.session.delete;
+    this.supports(method, this.agentCapabilities.sessionCapabilities?.delete != null);
+    if (this.byRemote.has(remoteSessionId)) throw this.error('busy', `ACP session '${remoteSessionId}' is open; close it before deleting it.`, method);
+    await this.call(method, { sessionId: remoteSessionId }, this.definition.requestTimeoutMs);
+  }
+
+  private supports(method: string, advertised: boolean): void {
     if (this.failure) throw this.failure;
-    if (this.agentCapabilities.loadSession !== true) throw this.error('unsupported', `ACP agent '${this.agentId}' does not advertise session/load.`, method);
+    if (this.closing) throw this.error('closed', `ACP client for '${this.agentId}' is closing.`, method);
+    if (!advertised) throw this.error('unsupported', `ACP agent '${this.agentId}' does not advertise ${method}.`, method);
+  }
+
+  private async reopen(
+    method: 'session/load' | 'session/resume',
+    advertised: boolean,
+    params: { remoteSessionId: string; cwd: string; mcpServers?: McpServer[] }
+  ): Promise<AcpRemoteSession> {
+    this.supports(method, advertised);
     if (this.byRemote.has(params.remoteSessionId)) throw this.error('busy', `ACP session '${params.remoteSessionId}' is already open.`, method);
     const state = this.register(params.remoteSessionId);
     try {
       await this.call(method, { sessionId: params.remoteSessionId, cwd: params.cwd, mcpServers: params.mcpServers ?? [] }, this.definition.requestTimeoutMs);
     } catch (error) {
-      this.sessions.delete(state.id);
-      this.byRemote.delete(state.remoteId);
+      this.forget(state);
       throw error;
     }
     return this.attach(state);
+  }
+
+  private forget(state: SessionState): void {
+    if (this.sessions.get(state.id) === state) this.sessions.delete(state.id);
+    if (this.byRemote.get(state.remoteId) === state) this.byRemote.delete(state.remoteId);
+  }
+
+  private closeSession(state: SessionState): Promise<void> {
+    state.closed ??= (async () => {
+      const method = this.sdk.methods.agent.session.close;
+      const turn = state.turn;
+      if (turn) {
+        await this.cancelSession(state);
+        await within(turn.catch(() => undefined), this.definition.shutdownTimeoutMs);
+      }
+      try {
+        if (!this.failure && !this.closing && this.agentCapabilities.sessionCapabilities?.close != null) {
+          await this.call(method, { sessionId: state.remoteId }, this.definition.requestTimeoutMs);
+        }
+      } finally {
+        this.forget(state);
+      }
+    })();
+    return state.closed;
   }
 
   /** Cancels active turns, waits up to `shutdownTimeoutMs`, then kills the agent's process group; a detached (setsid) grandchild survives. */
@@ -310,6 +417,7 @@ export class AcpClient {
       remoteSessionId: state.remoteId,
       prompt: (prompt, options) => this.prompt(state, prompt, options?.signal),
       cancel: () => this.cancelSession(state),
+      close: () => this.closeSession(state),
     };
   }
 
@@ -317,6 +425,7 @@ export class AcpClient {
     const method = this.sdk.methods.agent.session.prompt;
     if (this.failure) throw this.failure;
     if (this.closing) throw this.error('closed', `ACP client for '${this.agentId}' is closing.`, method);
+    if (state.closed) throw this.error('closed', `ACP session '${state.id}' is closed.`, method);
     if (state.turn) throw this.error('busy', `ACP session '${state.id}' already has a prompt running.`, method);
     const blocks: ContentBlock[] = typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt;
     state.cancelled = false;

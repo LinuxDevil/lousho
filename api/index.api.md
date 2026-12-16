@@ -51,7 +51,12 @@ export class AcpClient {
     get agentInfo(): Implementation | undefined;
     get authMethods(): AuthMethod[];
     close(): Promise<void>;
+    deleteSession(remoteSessionId: string): Promise<void>;
     events(options?: AcpClientEventsOptions): AsyncIterableIterator<AcpClientEvent>;
+    listSessions(params?: {
+        cwd?: string;
+        cursor?: string;
+    }): Promise<AcpSessionPage>;
     loadSession(params: {
         remoteSessionId: string;
         cwd: string;
@@ -63,6 +68,11 @@ export class AcpClient {
     }): Promise<AcpRemoteSession>;
     get pid(): number | undefined;
     get protocolVersion(): number;
+    resumeSession(params: {
+        remoteSessionId: string;
+        cwd: string;
+        mcpServers?: McpServer[];
+    }): Promise<AcpRemoteSession>;
     static start(definition: AcpAgentDefinition, options?: AcpClientOptions): Promise<AcpClient>;
     get state(): 'ready' | 'closing' | 'closed';
     stderr(): string;
@@ -168,6 +178,21 @@ export type AcpRemoteSession = {
         signal?: AbortSignal;
     }): Promise<AcpPromptResult>;
     cancel(): Promise<void>;
+    close(): Promise<void>;
+};
+
+// @public
+export type AcpSessionPage = {
+    sessions: AcpSessionSummary[];
+    nextCursor?: string;
+};
+
+// @public
+export type AcpSessionSummary = {
+    remoteSessionId: string;
+    cwd: string;
+    title?: string;
+    updatedAt?: string;
 };
 
 // @public
