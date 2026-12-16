@@ -55,10 +55,15 @@ Protocol version 1. The agent answers:
 
 | Method | What it does |
 | ------ | ------------ |
-| `initialize` | Returns `protocolVersion: 1`, `loadSession: false`, text-only prompt capabilities and no auth methods. |
+| `initialize` | Returns `protocolVersion: 1`, `agentInfo`, the prompt capabilities, `sessionCapabilities` and no auth methods. `loadSession` and the `list`, `resume` and `delete` session capabilities are advertised only when sessions are kept in a store with history (see [Keeping sessions](#keeping-sessions)); `close` always is. |
 | `session/new` | Opens an SDK session (`agent.session()`): the prompts of one ACP session share their history. Returns `{ sessionId }`. `cwd` and `mcpServers` are ignored; give the agent its MCP servers in its own config. |
 | `session/prompt` | Runs one turn. Text blocks are the input; a `resource_link` block becomes a Markdown link to its URI. Resolves to `{ stopReason }` when the turn ends. |
 | `session/cancel` (notification) | Aborts the session's running turn: its `session/prompt` resolves to `{ stopReason: 'cancelled' }`, and a permission request still open counts as rejected. |
+| `session/close` | Cancels the session's running turn as `session/cancel` does, waits for it to end, releases the session's agent and MCP servers, and marks a kept session `closed`. An unknown or already closed session answers `-32002` with `data.sessionId`. |
+| `session/load` | Kept sessions only. Reopens a session in the `cwd` it was opened in, sends its earlier user messages, agent messages, surfaced reasoning and finished tool calls as `session/update`s (each with its turn id in `_meta`), then answers `{}`. Approvals, permission requests and system prompts are never replayed. |
+| `session/resume` | Kept sessions only. Reopens a session like `session/load` without replaying anything. |
+| `session/list` | Kept sessions only. Lists sessions newest first, 50 a page with `nextCursor`, optionally filtered by `cwd`: each with `sessionId`, `cwd`, `title` (the first line of its first prompt) and `updatedAt`. |
+| `session/delete` | Kept sessions only. Removes a session that is not open on this connection, with its transcript and history. |
 
 While a turn runs the agent sends `session/update` notifications:
 
@@ -100,7 +105,9 @@ non-object `params` reads as `{}`. A malformed line never stops the server.
 
 ## Not supported
 
-- `session/load` (`loadSession: false`) and session modes.
+- Session modes and configuration options.
+- Exclusive ownership of a kept session across connections or processes: two
+  processes serving the same `--sessions` directory can open the same session.
 - The client's `fs/*` and `terminal/*` methods: the agent reads files and runs
   commands with its own tools ([Workspace tools](./workspace-tools.md)), not
   through the editor.
@@ -108,6 +115,19 @@ non-object `params` reads as `{}`. A malformed line never stops the server.
 - `plan` updates, and `allow_always` /
   `reject_always` permission options.
 - Authentication (`authMethods` is empty): provider keys come from the environment.
+
+## Keeping sessions
+
+By default a session lasts as long as the process. Start the server with
+`lousho acp <path> --sessions <dir>` (or pass `serveAcp()` a `store` whose
+`sessions` keep history, such as `fileStore(dir)` or a `SqliteStore`; a shared
+agent's own `store` counts too) and each session records its metadata (`cwd`,
+model, title, `active` or `closed`) and its user-facing events next to its
+transcript. The editor can then list, load, resume and delete sessions after
+a restart. A session is loaded only in the `cwd` it was opened in, and a
+session that has an owner (set by your own code through the SDK) is never
+listed, loaded or deleted over ACP. Token deltas are not recorded; final
+messages, reasoning, tool calls and plans are.
 
 ## In code
 

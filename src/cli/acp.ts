@@ -5,6 +5,7 @@
  * everything else (errors, the agent's own console output) goes to stderr.
  */
 import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { gitWorkspaceFingerprint } from '../execution/gitWorkspaceFingerprint';
 import { workspaceVerificationReadiness } from '../execution/workspaceVerificationReadiness';
 import type { WorkspaceVerificationProfile } from '../execution/verifyWorkspace';
@@ -14,11 +15,12 @@ import { serveAcp } from '../acp/serveAcp';
 import type { AcpAgentFactory, AgentSessionContext } from '../acp/sessionContext';
 import { createCodingAgentConfig } from '../coding/codingAgent';
 import { createAgent, createAgentConfigOf, type CreateAgentConfig, type SimpleAgent } from '../createAgent';
+import { fileStore } from '../storage/fileStore';
 import { withConsoleOnStderr } from '../utils/consoleOnStderr';
 import { exitCodeFor, parseCommand, stringValue, usageError, type CommandSpec } from './args';
 import { buildAgent } from './chat';
 
-const USAGE = 'Usage: lousho acp <spec.yaml|spec.json|agent-dir|agent.ts> [--model provider/model] [--verify <profile.json>] [--coding [--mcp-stdio] [--mcp-local-network]]';
+const USAGE = 'Usage: lousho acp <spec.yaml|spec.json|agent-dir|agent.ts> [--model provider/model] [--verify <profile.json>] [--sessions <dir>] [--coding [--mcp-stdio] [--mcp-local-network]]';
 
 const HELP = `${USAGE}
 
@@ -30,16 +32,18 @@ The path is a spec file (.yaml/.yml/.json), an agent directory, or a .ts/.js mod
 Options:
   --model provider/model   use another model
   --verify profile.json    run check commands from this trusted profile after each completed turn
+  --sessions dir           keep sessions in this directory, so the editor can list, load, resume and delete them
+                           across restarts (without it they last as long as the process)
   --coding                 give each session the coding tools, rooted at its cwd (replaces the agent's own tools)
                            and the editor's HTTP MCP servers for that session (public endpoints only)
   --mcp-stdio              with --coding, also launch the editor's stdio MCP servers; they run without a sandbox
   --mcp-local-network      with --coding, also allow HTTP MCP servers on loopback, link-local or private addresses
   -h, --help               show this help`;
 
-const SPEC: CommandSpec = { command: 'acp', usage: USAGE, positionals: 1, options: { model: { type: 'string' }, verify: { type: 'string' }, coding: { type: 'boolean' }, 'mcp-stdio': { type: 'boolean' }, 'mcp-local-network': { type: 'boolean' } } };
+const SPEC: CommandSpec = { command: 'acp', usage: USAGE, positionals: 1, options: { model: { type: 'string' }, verify: { type: 'string' }, sessions: { type: 'string' }, coding: { type: 'boolean' }, 'mcp-stdio': { type: 'boolean' }, 'mcp-local-network': { type: 'boolean' } } };
 
 /** Parses the arguments after `acp`; throws `LOUSHO_CONFIG_INVALID` for a missing path, an unknown flag or a flag without its value. */
-export function parseAcpArgs(args: string[]): { path: string; model?: string; verify?: string; coding?: boolean; mcpStdio?: boolean; mcpLocalNetwork?: boolean; help?: boolean } {
+export function parseAcpArgs(args: string[]): { path: string; model?: string; verify?: string; sessions?: string; coding?: boolean; mcpStdio?: boolean; mcpLocalNetwork?: boolean; help?: boolean } {
   const { values, positionals, help } = parseCommand(SPEC, args);
   if (help) return { path: '', help };
   if (positionals.length !== 1) throw usageError(SPEC, 'a path is required (a spec file, an agent directory or a .ts/.js agent module).');
@@ -50,6 +54,7 @@ export function parseAcpArgs(args: string[]): { path: string; model?: string; ve
     path: positionals[0],
     model: stringValue(values.model),
     ...(values.verify !== undefined && { verify: stringValue(values.verify) }),
+    ...(values.sessions !== undefined && { sessions: stringValue(values.sessions) }),
     ...(values.coding === true && { coding: true }),
     ...(mcpStdio && { mcpStdio }),
     ...(mcpLocalNetwork && { mcpLocalNetwork }),
@@ -100,7 +105,8 @@ export async function runAcp(args: string[], io: AcpIo = { stdin: process.stdin,
     const source = sessionAgents(agent, parsed, profile?.checks.map(({ id }) => id));
     const input = readline.createInterface({ input: io.stdin, crlfDelay: Infinity });
     try {
-      await withConsoleOnStderr(() => serveAcp(source, { input, verification, write: (line) => void io.stdout.write(`${line}\n`) }));
+      const store = parsed.sessions === undefined ? undefined : fileStore(resolve(parsed.sessions));
+      await withConsoleOnStderr(() => serveAcp(source, { input, verification, ...(store && { store }), write: (line) => void io.stdout.write(`${line}\n`) }));
     } finally {
       input.close();
       await agent.close().catch(() => undefined);

@@ -160,3 +160,67 @@ test('MCP-02 lousho acp --coding refuses client stdio MCP servers unless --mcp-s
   }
   await expect(runAcp([fixture, '--mcp-stdio'], { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() })).resolves.not.toBe(0);
 });
+
+function acpProcess(args: string[], provider: ReturnType<typeof mockModel>) {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const messages: Message[] = [];
+  const replies = new Map<number | string, (message: Message) => void>();
+  let buffered = '';
+  stdout.on('data', (chunk: Buffer) => {
+    buffered += chunk.toString();
+    const lines = buffered.split('\n');
+    buffered = lines.pop() ?? '';
+    for (const line of lines.filter(Boolean)) {
+      const message = JSON.parse(line) as Message;
+      messages.push(message);
+      if (message.id !== undefined && !message.method) replies.get(message.id)?.(message);
+    }
+  });
+  let next = 1;
+  const exit = runAcp(args, { stdin, stdout, stderr, overrides: { provider } });
+  return {
+    messages,
+    exit,
+    end: () => stdin.end(),
+    call: (method: string, params: object) => new Promise<Message>((resolve) => {
+      const id = next++;
+      replies.set(id, resolve);
+      stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    }),
+  };
+}
+
+test('lousho acp --sessions keeps coding sessions across restarts: listed, loaded with replay, then deleted', async () => {
+  const sessions = join(roots[1], 'sessions');
+  const first = acpProcess([fixture, '--coding', '--sessions', sessions], mockModel(['First answer.']));
+  const init = await first.call('initialize', { protocolVersion: 1 });
+  expect(init.result).toMatchObject({ agentCapabilities: { loadSession: true, sessionCapabilities: { close: {}, list: {}, resume: {}, delete: {} } } });
+  const sessionId = (await first.call('session/new', { cwd: roots[0], mcpServers: [] })).result.sessionId;
+  expect((await first.call('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'Say something.' }] })).result).toEqual({ stopReason: 'end_turn' });
+  first.end();
+  expect(await first.exit).toBe(0);
+
+  const second = acpProcess([fixture, '--coding', '--sessions', sessions], mockModel(['unused']));
+  expect((await second.call('session/list', { cwd: roots[0] })).result).toMatchObject({ sessions: [{ sessionId, cwd: roots[0], title: 'Say something.' }] });
+  expect((await second.call('session/load', { sessionId, cwd: roots[0], mcpServers: [] })).result).toEqual({});
+  const replayed = second.messages.filter((m) => m.method === 'session/update' && m.params.sessionId === sessionId).map((m) => m.params.update);
+  expect(replayed).toMatchObject([
+    { sessionUpdate: 'user_message_chunk', content: { text: 'Say something.' } },
+    { sessionUpdate: 'agent_message_chunk', content: { text: 'First answer.' } },
+  ]);
+  expect((await second.call('session/close', { sessionId })).result).toEqual({});
+  expect((await second.call('session/delete', { sessionId })).result).toEqual({});
+  expect((await second.call('session/list', {})).result).toEqual({ sessions: [] });
+  second.end();
+  expect(await second.exit).toBe(0);
+});
+
+test('lousho acp without --sessions offers no session loading', async () => {
+  const acp = acpProcess([fixture, '--coding'], mockModel([]));
+  expect((await acp.call('initialize', { protocolVersion: 1 })).result).toMatchObject({ agentCapabilities: { loadSession: false, sessionCapabilities: { close: {} } } });
+  expect((await acp.call('session/list', {})).error).toMatchObject({ code: -32601 });
+  acp.end();
+  expect(await acp.exit).toBe(0);
+});

@@ -7,19 +7,31 @@
 import { realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { AGENT_METHODS, CLIENT_METHODS, PROTOCOL_VERSION } from '@agentclientprotocol/sdk';
-import type { InitializeResponse, NewSessionResponse, PermissionOption, PromptResponse, SessionUpdate } from '@agentclientprotocol/sdk';
+import type {
+  InitializeResponse,
+  ListSessionsResponse,
+  LoadSessionResponse,
+  NewSessionResponse,
+  PermissionOption,
+  PromptResponse,
+  SessionInfo,
+  SessionUpdate,
+} from '@agentclientprotocol/sdk';
 import { awaitSignInGate } from '../oauth/signInPending';
 import { createAgentConfigOf, type SimpleAgent } from '../createAgent';
 import type { AgentEvent, AgentEventOf } from '../execution/agentEvents';
 import type { ApprovalBinding } from '../execution/ApprovalGate';
 import { getModelInfo } from '../models/registry';
 import type { AgentSession } from '../session/AgentSession';
+import { assertSessionId } from '../session/sessionId';
+import { isSessionHistoryStore, replaySession, type SessionHistoryStore, type SessionMetadata } from '../session/sessionHistory';
 import type { AgentStore } from '../storage/agentStore';
 import { approvalResource } from '../tools/approvalPolicies';
 import { newId } from '../utils/id';
 import { VERSION } from '../version';
 import { verifyWorkspace, type VerifyWorkspaceOptions, type WorkspaceVerificationReport } from '../execution/verifyWorkspace';
 import { SDKError } from '../execution/errors';
+import { AcpHistory, replayUpdateOf } from './acpHistory';
 import { PROMPT_CAPABILITIES, promptText } from './acpPrompt';
 import { sessionUpdateOf, STOP_REASONS, textContent, ToolCallLifecycle, toolKind, toolOutput, type UpdateContext } from './acpUpdates';
 import type { AcpAgentFactory, AgentSessionContext, SessionMcpPolicy } from './sessionContext';
@@ -35,7 +47,11 @@ export interface ServeAcpOptions {
   input: AsyncIterable<string>;
   /** Sends one outgoing JSON-RPC message (without its trailing newline). */
   write: (line: string) => void;
-  /** Where the ACP sessions' transcripts live; default the agent's own `store`, or memory. */
+  /**
+   * Where the ACP sessions' transcripts live; default the agent's own `store`, or memory. When its `sessions`
+   * store keeps history (`FileSessionStore`, `SqliteStore`), sessions record their metadata and user-facing
+   * events there and the server also offers `session/load`, `session/resume`, `session/list` and `session/delete`.
+   */
   store?: Required<AgentStore>;
   /** Explicit host-selected workspace checks, or a builder of each session's checks. The protocol client cannot supply commands. */
   verification?: Omit<VerifyWorkspaceOptions, 'signal' | 'repair' | 'onCheck'>
@@ -59,7 +75,12 @@ interface AcpSession extends SessionLifecycle {
   question?: { id: string; turnId: string };
   updates: UpdateContext;
   tools: ToolCallLifecycle;
+  /** Where its events are recorded, when the store keeps history. */
+  history?: AcpHistory;
+  /** The prompt it is running, settled once the reply is ready. */
+  running?: Promise<unknown>;
 }
+type OpenMode = 'new' | 'load' | 'resume';
 type Paused = AgentEventOf<'approval.requested'>;
 interface Outcome {
   finishReason: string;
@@ -90,6 +111,23 @@ function toRpcError(error: unknown): Json {
 const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isId = (value: unknown): value is Id => value === null || typeof value === 'string' || typeof value === 'number';
 const isFactory = (source: SimpleAgent | AcpAgentFactory): source is AcpAgentFactory => typeof (source as Partial<AcpAgentFactory>).factory === 'function';
+const LIST_PAGE = 50;
+
+/** `-32002`: the session does not exist or is not active here; `data.sessionId` names it, as the protocol expects. */
+const sessionNotFound = (sessionId: string) => new RpcError(-32002, `Session '${sessionId}' was not found.`, { sessionId });
+const methodNotFound = (method: string) => new RpcError(-32601, `Method not found: ${method}`);
+
+/** The `sessionId` of a request about a stored session; one that no store could hold reads as not found. */
+function storedIdOf(params: Json, method: string): string {
+  const { sessionId } = params;
+  if (typeof sessionId !== 'string' || sessionId === '') throw new RpcError(-32602, `${method} needs a sessionId.`);
+  try {
+    assertSessionId(sessionId);
+  } catch {
+    throw sessionNotFound(sessionId);
+  }
+  return sessionId;
+}
 
 function canonicalDir(dir: string): string {
   try {
@@ -109,6 +147,9 @@ function sharedRoot(agent: SimpleAgent, verification: ServeAcpOptions['verificat
 class AcpConnection {
   private readonly sessions = new Map<string, AcpSession>();
   private readonly constructing = new Set<SessionLifecycle>();
+  /** Session ids being opened by `session/new`, `session/load` or `session/resume`. */
+  private readonly opening = new Set<string>();
+  private historyStore?: SessionHistoryStore | null;
   private readonly waiting = new Map<string, (message: RpcMessage) => void>();
   private readonly inFlight = new Set<Promise<unknown>>();
   private nextRequest = 0;
@@ -117,6 +158,11 @@ class AcpConnection {
     [AGENT_METHODS.initialize, (params) => this.initialize(params)],
     [AGENT_METHODS.session_new, (params) => this.newSession(params)],
     [AGENT_METHODS.session_prompt, (params) => this.prompt(params)],
+    [AGENT_METHODS.session_load, (params) => this.reopen(params, 'load')],
+    [AGENT_METHODS.session_resume, (params) => this.reopen(params, 'resume')],
+    [AGENT_METHODS.session_close, (params) => this.closeOne(params)],
+    [AGENT_METHODS.session_list, (params) => this.list(params)],
+    [AGENT_METHODS.session_delete, (params) => this.deleteOne(params)],
   ]);
   private readonly notifications = new Map<string, (params: Json) => void>([
     [AGENT_METHODS.session_cancel, (params) => {
@@ -144,8 +190,9 @@ class AcpConnection {
       protocolVersion: PROTOCOL_VERSION,
       agentInfo: { name: 'lousho', version: VERSION },
       agentCapabilities: {
-        loadSession: false,
+        loadSession: this.durable() !== undefined,
         promptCapabilities: PROMPT_CAPABILITIES,
+        sessionCapabilities: { close: {}, ...(this.durable() && { list: {}, resume: {}, delete: {} }) },
         ...(this.mcpPolicy() && { mcpCapabilities: { http: true, sse: false } }),
       },
       authMethods: [],
@@ -190,12 +237,25 @@ class AcpConnection {
     return isFactory(this.source) ? this.source.mcp : undefined;
   }
 
-  private workspaceOf(params: Json): string {
+  /** The `sessions` store when it keeps history: then sessions are recorded and can be loaded, resumed, listed and deleted. */
+  private durable(): SessionHistoryStore | undefined {
+    if (this.historyStore === undefined) {
+      const sessions = this.options.store?.sessions ?? (isFactory(this.source) ? undefined : createAgentConfigOf(this.source)?.store?.sessions);
+      this.historyStore = sessions && isSessionHistoryStore(sessions) ? sessions : null;
+    }
+    return this.historyStore ?? undefined;
+  }
+
+  private sharedRoot(): string | undefined {
+    return isFactory(this.source) ? undefined : sharedRoot(this.source, this.options.verification);
+  }
+
+  private workspaceOf(params: Json, method = 'session/new'): string {
     const { cwd } = params;
-    const shared = isFactory(this.source) ? undefined : sharedRoot(this.source, this.options.verification);
+    const shared = this.sharedRoot();
     if (shared !== undefined && cwd == null) return shared;
     if (typeof cwd !== 'string' || !isAbsolute(cwd)) {
-      throw new RpcError(-32602, `session/new needs an absolute cwd${typeof cwd === 'string' ? `, got '${cwd}'` : ''}.`);
+      throw new RpcError(-32602, `${method} needs an absolute cwd${typeof cwd === 'string' ? `, got '${cwd}'` : ''}.`);
     }
     if (shared !== undefined && canonicalDir(cwd) !== shared) {
       throw new RpcError(-32602, `This agent serves '${shared}' only and cannot open a session in '${cwd}'.`);
@@ -206,9 +266,18 @@ class AcpConnection {
   /** `session/new`: opens an SDK session under a fresh ACP session id. */
   private async newSession(params: Json): Promise<NewSessionResponse> {
     const cwd = this.workspaceOf(params);
+    const sessionId = `acp-${newId()}`;
+    await this.open(sessionId, cwd, params, 'new');
+    return { sessionId };
+  }
+
+  /**
+   * Builds and registers a session: its MCP servers, its agent (dedicated in factory mode), its SDK session over the
+   * store and, when the store keeps history, its recorder. Nothing is registered until every step has succeeded.
+   */
+  private async open(sessionId: string, cwd: string, params: Json, mode: OpenMode, stored?: SessionMetadata): Promise<AcpSession> {
     const policy = this.mcpPolicy();
     const mcpServers = parseSessionMcpServers(params.mcpServers, policy);
-    const sessionId = `acp-${newId()}`;
     const lifecycle = openSession();
     this.constructing.add(lifecycle);
     const workspace = { cwd, allowedRoots: [cwd] };
@@ -224,6 +293,13 @@ class AcpConnection {
       }
       const { store, verification } = this.options;
       const sdk = agent.session(store ? { id: sessionId, store } : { id: sessionId });
+      const durable = this.durable();
+      const history = durable && new AcpHistory(durable, sessionId, stored?.title !== undefined);
+      if (history) {
+        const model = createAgentConfigOf(agent)?.model;
+        history.metadata({ cwd, status: 'active', ...(typeof model === 'string' && { model }) });
+        await history.flush();
+      }
       const session: AcpSession = Object.assign(lifecycle, {
         sdk,
         agent,
@@ -231,10 +307,13 @@ class AcpConnection {
         verification: typeof verification === 'function' ? verification(context) : verification,
         updates: { contextWindow: contextWindowOf(agent) },
         tools: new ToolCallLifecycle(),
+        ...(history && { history }),
       });
       if (this.closing) throw new RpcError(-32603, 'The ACP connection is closing.');
+      if (mode === 'load') await this.replay(sessionId, durable!);
+      if (this.closing) throw new RpcError(-32603, 'The ACP connection is closing.');
       this.sessions.set(sessionId, session);
-      return { sessionId };
+      return session;
     } catch (error) {
       await closeSession(lifecycle, Promise.resolve());
       throw error;
@@ -243,12 +322,112 @@ class AcpConnection {
     }
   }
 
+  /** Sends a stored session's user-facing history as `session/update`s, oldest first, each tagged with its turn. */
+  private async replay(sessionId: string, store: SessionHistoryStore): Promise<void> {
+    const replay = await replaySession(store, sessionId);
+    for (const item of replay?.items ?? []) {
+      const update = replayUpdateOf(item);
+      if (!update) continue;
+      this.send({ method: CLIENT_METHODS.session_update, params: { sessionId, update, ...(item.turnId && { _meta: { [TURN_METADATA]: item.turnId } }) } });
+    }
+  }
+
+  /** A stored session this connection may open: it exists, has no owner, and was opened in `cwd` (or in this agent's root). */
+  private async storedSession(store: SessionHistoryStore, sessionId: string, cwd: string, method: string): Promise<SessionMetadata> {
+    const metadata = await store.loadMetadata(sessionId);
+    // A session with an owner belongs to an authenticated user; ACP connections have none, so it reads as missing.
+    if (!metadata || metadata.owner !== undefined) throw sessionNotFound(sessionId);
+    if (metadata.cwd === undefined ? this.sharedRoot() === undefined : canonicalDir(metadata.cwd) !== canonicalDir(cwd)) {
+      throw new RpcError(-32602, `${method}: session '${sessionId}' was not opened in '${cwd}'.`);
+    }
+    return metadata;
+  }
+
+  /** `session/load` (replays the history first) and `session/resume` (does not): reopen a stored session. */
+  private async reopen(params: Json, mode: Exclude<OpenMode, 'new'>): Promise<LoadSessionResponse> {
+    const method = mode === 'load' ? AGENT_METHODS.session_load : AGENT_METHODS.session_resume;
+    const store = this.durable();
+    if (!store) throw methodNotFound(method);
+    const sessionId = storedIdOf(params, method);
+    const cwd = this.workspaceOf(params, method);
+    if (this.sessions.has(sessionId) || this.opening.has(sessionId)) {
+      throw new RpcError(-32602, `Session '${sessionId}' is already open on this connection.`);
+    }
+    this.opening.add(sessionId);
+    try {
+      await this.open(sessionId, cwd, params, mode, await this.storedSession(store, sessionId, cwd, method));
+      return {};
+    } finally {
+      this.opening.delete(sessionId);
+    }
+  }
+
+  /** `session/close`: cancels the session's turn, waits for it, releases what it owns and marks it closed in the store. */
+  private async closeOne(params: Json): Promise<Json> {
+    const sessionId = String(params.sessionId);
+    const session = this.sessions.get(sessionId);
+    if (!session) throw sessionNotFound(sessionId);
+    this.sessions.delete(sessionId);
+    cancelTurn(session);
+    await closeSession(session, session.running ?? Promise.resolve());
+    if (session.history) {
+      session.history.metadata({ status: 'closed' });
+      // The session is closed and released either way; a history that could not be written is not a reason to fail.
+      await session.history.flush().catch(() => undefined);
+    }
+    return {};
+  }
+
+  /** `session/list`: stored sessions without an owner, newest first, that this connection could open. */
+  private async list(params: Json): Promise<ListSessionsResponse> {
+    const store = this.durable();
+    if (!store) throw methodNotFound(AGENT_METHODS.session_list);
+    const { cwd, cursor } = params;
+    if (cwd != null && (typeof cwd !== 'string' || !isAbsolute(cwd))) throw new RpcError(-32602, 'session/list needs an absolute cwd when it filters by one.');
+    if (cursor != null && typeof cursor !== 'string') throw new RpcError(-32602, 'session/list cursor must be a string.');
+    const shared = this.sharedRoot();
+    const wanted = typeof cwd === 'string' ? canonicalDir(cwd) : shared;
+    // A shared agent opens sessions in its own root only, so sessions elsewhere are not its to offer.
+    if (shared !== undefined && wanted !== shared) return { sessions: [] };
+    let page;
+    try {
+      page = await store.list({ limit: LIST_PAGE, ...(typeof cursor === 'string' && { cursor }) });
+    } catch (error) {
+      if (error instanceof SDKError && error.code === 'LOUSHO_CONFIG_INVALID') throw new RpcError(-32602, 'session/list cursor is not valid.');
+      throw error;
+    }
+    const sessions = page.sessions.flatMap((metadata): SessionInfo[] => {
+      if (metadata.cwd === undefined || !isAbsolute(metadata.cwd)) return [];
+      if (wanted !== undefined && canonicalDir(metadata.cwd) !== wanted) return [];
+      return [{ sessionId: metadata.id, cwd: metadata.cwd, updatedAt: metadata.updatedAt, ...(metadata.title !== undefined && { title: metadata.title }) }];
+    });
+    return { sessions, ...(page.nextCursor !== undefined && { nextCursor: page.nextCursor }) };
+  }
+
+  /** `session/delete`: removes a stored session that is not open on this connection, with its transcript and history. */
+  private async deleteOne(params: Json): Promise<Json> {
+    const store = this.durable();
+    if (!store) throw methodNotFound(AGENT_METHODS.session_delete);
+    const sessionId = storedIdOf(params, AGENT_METHODS.session_delete);
+    if (this.sessions.has(sessionId) || this.opening.has(sessionId)) {
+      throw new RpcError(-32602, `Session '${sessionId}' is open on this connection; close it first.`);
+    }
+    const metadata = await store.loadMetadata(sessionId);
+    // Only a session that session/list could show can be deleted through ACP.
+    if (!metadata || metadata.owner !== undefined || metadata.cwd === undefined || !isAbsolute(metadata.cwd)) throw sessionNotFound(sessionId);
+    const shared = this.sharedRoot();
+    if (shared !== undefined && canonicalDir(metadata.cwd) !== shared) throw sessionNotFound(sessionId);
+    await store.delete(sessionId);
+    return {};
+  }
+
   /** Forwards a run's events as `session/update`s; resolves to how it ended. */
   private async relay(sessionId: string, session: AcpSession, events: AsyncIterable<AgentEvent>, runTurn: string): Promise<Outcome> {
     const outcome: Outcome = { finishReason: 'stop' };
     for await (const event of events) {
       const payload = sessionUpdateOf(event, session.updates);
       if (payload) this.update(sessionId, payload);
+      session.history?.record(event, runTurn);
       if (event.type === 'approval.requested') {
         session.approvals.set(event.approvalId, runTurn);
         (outcome.paused ??= []).push(event);
@@ -387,12 +566,19 @@ class AcpConnection {
   }
 
   /** `session/prompt`: one turn at a time per session; resolves to its ACP stop reason. */
-  private async prompt(params: Json): Promise<PromptResponse> {
+  private prompt(params: Json): Promise<PromptResponse> {
     const [sessionId, session] = this.sessionOf(params);
     const input = promptText(params.prompt);
     const runId = newId();
     const controller = startTurn(sessionId, session, runId);
+    const running = this.runPrompt(sessionId, session, input, runId, controller);
+    session.running = running.catch(() => undefined);
+    return running;
+  }
+
+  private async runPrompt(sessionId: string, session: AcpSession, input: string, runId: string, controller: AbortController): Promise<PromptResponse> {
     session.tools.clear();
+    session.history?.user(session.question?.turnId || runId, input);
     const terminal = (status: string, reason?: string) => this.send({
       method: '_lousho.com/task_outcome',
       params: { sessionId, runId, status, ...(reason && { reason }) },
@@ -415,6 +601,8 @@ class AcpConnection {
         ? await this.verifyTurn(sessionId, runId, session, controller.signal)
         : undefined;
       controller.signal.throwIfAborted();
+      // The turn's history is on disk before the client hears how the turn ended.
+      await session.history?.flush();
       const question = outcome.question ?? verification?.question;
       if (question) terminal('waiting-for-input');
       else if (verification) terminal(verification.report.status, verification.report.reason);
@@ -429,6 +617,7 @@ class AcpConnection {
           this.update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId, status: 'failed', content: toolOutput(CHOICE_REASONS.cancelled) });
         }
         terminal('cancelled');
+        await session.history?.flush().catch(() => undefined);
         return { stopReason: 'cancelled' };
       }
       terminal('failed', 'run-error');
@@ -483,7 +672,11 @@ class AcpConnection {
       const sessions = [...this.sessions.values()].reverse();
       for (const pending of this.constructing) pending.lifetime.abort(new RpcError(-32603, 'The ACP connection is closing.'));
       const settled = Promise.allSettled([...this.inFlight]);
-      const closed = sessions.map((session) => closeSession(session, settled));
+      const closed = sessions.map(async (session) => {
+        await closeSession(session, settled);
+        session.history?.metadata({ status: 'closed' });
+        await session.history?.flush().catch(() => undefined);
+      });
       for (const settle of [...this.waiting.values()]) settle({ result: { outcome: { outcome: 'cancelled' } } });
       await settled;
       this.sessions.clear();

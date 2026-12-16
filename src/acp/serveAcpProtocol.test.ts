@@ -64,6 +64,7 @@ test('ACP-01 initialize negotiates the pinned protocol version and advertises on
       agentCapabilities: {
         loadSession: false,
         promptCapabilities: { image: false, audio: false, embeddedContext: true },
+        sessionCapabilities: { close: {} },
       },
       authMethods: [],
     });
