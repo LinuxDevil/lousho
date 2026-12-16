@@ -96,6 +96,12 @@ export type Diff = {
   } | null;
 };
 export type TerminalId = string;
+export type SessionReference = {
+  sessionId: string;
+  _meta?: {
+    [key: string]: unknown;
+  } | null;
+};
 export type Terminal = {
   terminalId: TerminalId;
   _meta?: {
@@ -108,6 +114,8 @@ export type ToolCallContent = (Content & {
   type: 'diff';
 }) | (Terminal & {
   type: 'terminal';
+}) | (SessionReference & {
+  type: 'session';
 });
 export type ToolCallLocation = {
   path: string;
@@ -305,6 +313,139 @@ export type CompactionSummaryChunk = {
     [key: string]: unknown;
   } | null;
 };
+export type PlanId = string;
+export type PlanItems = {
+  planId: PlanId;
+  entries: Array<PlanEntry>;
+  _meta?: {
+    [key: string]: unknown;
+  } | null;
+};
+export type PlanMarkdown = {
+  planId: PlanId;
+  content: string;
+  path?: string | null;
+  _meta?: {
+    [key: string]: unknown;
+  } | null;
+};
+export type PlanUpdateContent = (PlanItems & {
+  type: 'items';
+}) | (PlanMarkdown & {
+  type: 'markdown';
+});
+export type PlanUpdate = {
+  plan: PlanUpdateContent;
+  _meta?: {
+    [key: string]: unknown;
+  } | null;
+};
+export type PlanRemoved = {
+  planId: PlanId;
+  _meta?: {
+    [key: string]: unknown;
+  } | null;
+};
+export type ErrorCode = -32700 | -32600 | -32601 | -32602 | -32603 | -32800 | -32000 | -32002 | number;
+export type ProtocolError = {
+  code: ErrorCode;
+  message: string;
+  data?: unknown;
+};
+export type ErrorStopReason = {
+  error?: ProtocolError | null;
+};
+export type RunningStateUpdate = {
+  _meta?: {
+    [key: string]: unknown;
+  } | null;
+};
+export type IdleStateUpdate = ({
+  stopReason: 'end_turn';
+} | {
+  stopReason: 'max_tokens';
+} | {
+  stopReason: 'max_turn_requests';
+} | {
+  stopReason: 'refusal';
+} | {
+  stopReason: 'cancelled';
+} | (ErrorStopReason & {
+  stopReason: 'error';
+}) | {
+  stopReason: string;
+  [key: string]: unknown;
+} | {
+  stopReason?: null;
+}) & {
+  _meta?: {
+    [key: string]: unknown;
+  } | null;
+  stopReason?: string | null;
+};
+export type RequiresActionStateUpdate = {
+  _meta?: {
+    [key: string]: unknown;
+  } | null;
+};
+export type UnknownStateUpdate = {
+  _meta?: {
+    [key: string]: unknown;
+  } | null;
+};
+export type StateUpdate = (RunningStateUpdate & {
+  state: 'running';
+}) | (IdleStateUpdate & {
+  state: 'idle';
+}) | (RequiresActionStateUpdate & {
+  state: 'requires_action';
+}) | (UnknownStateUpdate & {
+  state: 'unknown';
+}) | {
+  state: string;
+  [key: string]: unknown;
+};
+export type SessionCancelCapabilities = {
+  _meta?: {
+    [key: string]: unknown;
+  } | null;
+};
+export type SubagentSessionCapabilities = {
+  cancel?: SessionCancelCapabilities | null;
+  _meta?: {
+    [key: string]: unknown;
+  } | null;
+};
+export type SubagentUpdate = {
+  sessionId: string;
+  title?: string | null;
+  description?: string | null;
+  capabilities?: SubagentSessionCapabilities | null;
+  state?: StateUpdate | null;
+  cwd?: string | null;
+  additionalDirectories?: Array<string> | null;
+  _meta?: {
+    [key: string]: unknown;
+  } | null;
+};
+export type SessionMessage = {
+  messageId: MessageId;
+  senderSessionId?: string | null;
+  recipientSessionId?: string | null;
+  senderMessageId?: MessageId | null;
+  recipientMessageId?: MessageId | null;
+  content?: Array<ContentBlock> | null;
+  _meta?: {
+    [key: string]: unknown;
+  } | null;
+};
+export type SessionMessageChunk = {
+  messageId: MessageId;
+  content: ContentBlock;
+  _meta?: {
+    [key: string]: unknown;
+  } | null;
+};
 export type SessionUpdate = (ContentChunk & {
   sessionUpdate: 'user_message_chunk';
 }) | (ContentChunk & {
@@ -317,6 +458,10 @@ export type SessionUpdate = (ContentChunk & {
   sessionUpdate: 'tool_call_update';
 }) | (Plan & {
   sessionUpdate: 'plan';
+}) | (PlanUpdate & {
+  sessionUpdate: 'plan_update';
+}) | (PlanRemoved & {
+  sessionUpdate: 'plan_removed';
 }) | (AvailableCommandsUpdate & {
   sessionUpdate: 'available_commands_update';
 }) | (CurrentModeUpdate & {
@@ -333,6 +478,12 @@ export type SessionUpdate = (ContentChunk & {
   sessionUpdate: 'compaction_update';
 }) | (CompactionSummaryChunk & {
   sessionUpdate: 'compaction_summary_chunk';
+}) | (SubagentUpdate & {
+  sessionUpdate: 'subagent_update';
+}) | (SessionMessage & {
+  sessionUpdate: 'session_message';
+}) | (SessionMessageChunk & {
+  sessionUpdate: 'session_message_chunk';
 });
 export type PermissionOptionKind = 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always';
 export type PermissionOption = {

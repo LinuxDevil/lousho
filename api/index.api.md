@@ -2876,6 +2876,9 @@ export const ErrorAttr: {
 // @public
 export type ErrorCode = keyof typeof ERROR_CODES;
 
+// @public (undocumented)
+type ErrorCode_2 = -32700 | -32600 | -32601 | -32602 | -32603 | -32800 | -32000 | -32002 | number;
+
 // @public
 export function errorDocsUrl(code: string): string;
 
@@ -2884,6 +2887,11 @@ export function errorHelp(code: string): {
     hint: string;
     docs: string;
 } | undefined;
+
+// @public (undocumented)
+type ErrorStopReason = {
+    error?: ProtocolError | null;
+};
 
 // @public
 export function estimateCost(usage: {
@@ -4201,6 +4209,31 @@ export type HubScope = (typeof HUB_SCOPES)[number];
 
 // @public
 export function hubTools(options?: HubOptions): DefinedTool[];
+
+// @public (undocumented)
+type IdleStateUpdate = ({
+    stopReason: 'end_turn';
+} | {
+    stopReason: 'max_tokens';
+} | {
+    stopReason: 'max_turn_requests';
+} | {
+    stopReason: 'refusal';
+} | {
+    stopReason: 'cancelled';
+} | (ErrorStopReason & {
+    stopReason: 'error';
+}) | {
+    stopReason: string;
+    [key: string]: unknown;
+} | {
+    stopReason?: null;
+}) & {
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+    stopReason?: string | null;
+};
 
 // @public (undocumented)
 type ImageContent = {
@@ -6172,6 +6205,51 @@ type PlanEntryPriority = 'high' | 'medium' | 'low';
 // @public (undocumented)
 type PlanEntryStatus = 'pending' | 'in_progress' | 'completed';
 
+// @public (undocumented)
+type PlanId = string;
+
+// @public (undocumented)
+type PlanItems = {
+    planId: PlanId;
+    entries: Array<PlanEntry>;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
+type PlanMarkdown = {
+    planId: PlanId;
+    content: string;
+    path?: string | null;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
+type PlanRemoved = {
+    planId: PlanId;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
+type PlanUpdate = {
+    plan: PlanUpdateContent;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
+type PlanUpdateContent = (PlanItems & {
+    type: 'items';
+}) | (PlanMarkdown & {
+    type: 'markdown';
+});
+
 // @public
 export interface PolicyLine {
     // (undocumented)
@@ -6312,6 +6390,13 @@ export interface ProposedPatch {
     // (undocumented)
     diff: string;
 }
+
+// @public (undocumented)
+type ProtocolError = {
+    code: ErrorCode_2;
+    message: string;
+    data?: unknown;
+};
 
 // @public
 export type ProviderCreateConfig<N extends string, C extends object = LLMProviderConfig> = Lowercase<N> extends keyof BuiltinProviderConfigs ? BuiltinProviderConfigs[Lowercase<N>] : C & LLMProviderConfig;
@@ -6644,6 +6729,13 @@ type RequestPermissionOutcome = {
     outcome: 'selected';
 });
 
+// @public (undocumented)
+type RequiresActionStateUpdate = {
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 export function resilientProvider(provider: LLMProvider, config: Pick<LLMProviderConfig, 'maxRetries' | 'timeout'>): LLMProvider;
 
@@ -6843,6 +6935,13 @@ export interface RunLimits {
 export interface RunningSchedules {
     stop(): Promise<void>;
 }
+
+// @public (undocumented)
+type RunningStateUpdate = {
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
 
 // @public
 export function runPatchChecks(patch: ProposedPatch, checks: PatchCheck[]): Promise<RunPatchChecksResult>;
@@ -7336,6 +7435,13 @@ export interface SessionBudget {
 }
 
 // @public (undocumented)
+type SessionCancelCapabilities = {
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
 type SessionCapabilities = {
     list?: SessionListCapabilities | null;
     delete?: SessionDeleteCapabilities | null;
@@ -7544,6 +7650,28 @@ export interface SessionMcpPolicy {
     workspaceExecutables?: boolean;
 }
 
+// @public (undocumented)
+type SessionMessage = {
+    messageId: MessageId;
+    senderSessionId?: string | null;
+    recipientSessionId?: string | null;
+    senderMessageId?: MessageId | null;
+    recipientMessageId?: MessageId | null;
+    content?: Array<ContentBlock> | null;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
+// @public (undocumented)
+type SessionMessageChunk = {
+    messageId: MessageId;
+    content: ContentBlock;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 export interface SessionMetadata extends SessionMetadataInput {
     createdAt: string;
@@ -7589,6 +7717,14 @@ export interface SessionOptions {
 export interface SessionReadEventsOptions {
     afterSequence?: number;
 }
+
+// @public (undocumented)
+type SessionReference = {
+    sessionId: string;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
 
 // @public
 export interface SessionReplay {
@@ -7739,6 +7875,10 @@ type SessionUpdate = (ContentChunk & {
     sessionUpdate: 'tool_call_update';
 }) | (Plan & {
     sessionUpdate: 'plan';
+}) | (PlanUpdate & {
+    sessionUpdate: 'plan_update';
+}) | (PlanRemoved & {
+    sessionUpdate: 'plan_removed';
 }) | (AvailableCommandsUpdate & {
     sessionUpdate: 'available_commands_update';
 }) | (CurrentModeUpdate & {
@@ -7755,6 +7895,12 @@ type SessionUpdate = (ContentChunk & {
     sessionUpdate: 'compaction_update';
 }) | (CompactionSummaryChunk & {
     sessionUpdate: 'compaction_summary_chunk';
+}) | (SubagentUpdate & {
+    sessionUpdate: 'subagent_update';
+}) | (SessionMessage & {
+    sessionUpdate: 'session_message';
+}) | (SessionMessageChunk & {
+    sessionUpdate: 'session_message_chunk';
 });
 
 // @public
@@ -8059,6 +8205,20 @@ export interface StartSchedulesOptions {
     setTimer?: (fn: () => void, ms: number) => () => void;
 }
 
+// @public (undocumented)
+type StateUpdate = (RunningStateUpdate & {
+    state: 'running';
+}) | (IdleStateUpdate & {
+    state: 'idle';
+}) | (RequiresActionStateUpdate & {
+    state: 'requires_action';
+}) | (UnknownStateUpdate & {
+    state: 'unknown';
+}) | {
+    state: string;
+    [key: string]: unknown;
+};
+
 // @public
 export interface SteerResult {
     // (undocumented)
@@ -8194,6 +8354,14 @@ export interface SubagentOptions {
 // @public
 export type Subagents = Readonly<Record<string, LocalOrRemoteSubagent>> | SubagentCatalog;
 
+// @public (undocumented)
+type SubagentSessionCapabilities = {
+    cancel?: SessionCancelCapabilities | null;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
+
 // @public
 interface SubagentSpec {
     // (undocumented)
@@ -8255,6 +8423,20 @@ export interface SubagentSuspension {
     // (undocumented)
     toolName: string;
 }
+
+// @public (undocumented)
+type SubagentUpdate = {
+    sessionId: string;
+    title?: string | null;
+    description?: string | null;
+    capabilities?: SubagentSessionCapabilities | null;
+    state?: StateUpdate | null;
+    cwd?: string | null;
+    additionalDirectories?: Array<string> | null;
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
 
 // @public
 export class SubprocessSandbox implements SandboxAdapter {
@@ -8720,6 +8902,8 @@ type ToolCallContent = (Content & {
     type: 'diff';
 }) | (Terminal & {
     type: 'terminal';
+}) | (SessionReference & {
+    type: 'session';
 });
 
 // @public
@@ -9237,6 +9421,13 @@ export interface UIMessagePartLike {
     // (undocumented)
     url?: string;
 }
+
+// @public (undocumented)
+type UnknownStateUpdate = {
+    _meta?: {
+        [key: string]: unknown;
+    } | null;
+};
 
 // @public (undocumented)
 type UnstructuredCommandInput = {
