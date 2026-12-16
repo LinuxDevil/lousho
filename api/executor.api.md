@@ -1928,9 +1928,7 @@ interface RemoteRunOptions {
 
 // @public
 interface RemoteSubagent {
-    // (undocumented)
     readonly description: string;
-    // (undocumented)
     readonly name?: string;
     run(prompt: string, options?: RemoteRunOptions): Promise<string>;
 }

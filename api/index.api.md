@@ -224,6 +224,50 @@ export interface AcpShellOptions {
 export function acpShellProvider(bridge: AcpClientBridge, options?: AcpShellOptions): ShellProvider;
 
 // @public
+export interface AcpSubagent extends RemoteSubagent {
+    close(): Promise<void>;
+    runTask(prompt: string, options?: RemoteRunOptions): Promise<AcpSubagentResult>;
+}
+
+// @public
+export function acpSubagent(options: AcpSubagentOptions): AcpSubagent;
+
+// @public
+export interface AcpSubagentOptions {
+    agent: AcpAgentDefinition;
+    approver?: AcpPermissionApprover;
+    client?: Omit<AcpClientOptions, 'approver'>;
+    cwd: string;
+    description: string;
+    maxSummaryChars?: number;
+    name?: string;
+}
+
+// @public
+export interface AcpSubagentResult {
+    agentId: string;
+    claimedFiles: string[];
+    continued: boolean;
+    plan?: PlanEntry[];
+    remoteSessionId: string;
+    sessionId: string;
+    status: 'completed' | 'partial' | 'blocked' | 'cancelled';
+    stopReason: StopReason;
+    summary: string;
+    taskId?: string;
+    toolCalls: AcpSubagentToolCall[];
+    truncated: boolean;
+}
+
+// @public
+export interface AcpSubagentToolCall {
+    id: string;
+    kind?: ToolKind | null;
+    status?: ToolCallStatus | null;
+    title?: string;
+}
+
+// @public
 export const AGENT_EVENT_SCHEMA_VERSION: 1;
 
 // @public
@@ -6731,9 +6775,7 @@ export interface RemoteRunOptions {
 
 // @public
 export interface RemoteSubagent {
-    // (undocumented)
     readonly description: string;
-    // (undocumented)
     readonly name?: string;
     run(prompt: string, options?: RemoteRunOptions): Promise<string>;
 }

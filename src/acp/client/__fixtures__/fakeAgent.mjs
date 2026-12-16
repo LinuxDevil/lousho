@@ -151,6 +151,24 @@ async function runPrompt(client, sessionId, text, state) {
       process.stdout.write(`${JSON.stringify(frame)}\n`);
       return new Promise(() => {});
     }
+    case 'edit': {
+      // Reports an edit of `arg` (a claim: nothing is written), then answers.
+      const update = (fields) => client.notify(acp.methods.client.session.update, { sessionId, update: fields });
+      await update({ sessionUpdate: 'tool_call', toolCallId: 'e1', title: `Edit ${arg}`, kind: 'edit', status: 'in_progress', locations: [{ path: arg }] });
+      await update({ sessionUpdate: 'tool_call_update', toolCallId: 'e1', status: 'completed' });
+      await say(client, sessionId, `Edited ${arg}.`);
+      return 'end_turn';
+    }
+    case 'remember':
+      state.remembered = arg;
+      await say(client, sessionId, 'noted');
+      return 'end_turn';
+    case 'recall':
+      await say(client, sessionId, `recalled:${state.remembered ?? 'nothing'}`);
+      return 'end_turn';
+    case 'refuse':
+      await say(client, sessionId, 'I will not do that.');
+      return 'refusal';
     case 'slow':
       await new Promise((resolve) => setTimeout(resolve, Number(arg ?? '1000')));
       return 'end_turn';
