@@ -80,6 +80,22 @@ export class AcpClient {
 }
 
 // @public
+export interface AcpClientBridge {
+    readonly capabilities: AcpClientCapabilities;
+    readonly cwd: string;
+    readonly lifetimeSignal: AbortSignal;
+    request(method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>>;
+    readonly sessionId: string;
+}
+
+// @public
+export interface AcpClientCapabilities {
+    readTextFile: boolean;
+    terminal: boolean;
+    writeTextFile: boolean;
+}
+
+// @public
 export class AcpClientError extends Error {
     constructor(code: AcpClientErrorCode, message: string, details?: Partial<Pick<AcpClientError, 'agentId' | 'method' | 'exitCode' | 'signal' | 'rpcCode' | 'stderr' | 'cause'>>);
     readonly agentId?: string;
@@ -143,6 +159,9 @@ export type AcpClientOptions = {
 };
 
 // @public
+export function acpFsProvider(bridge: AcpClientBridge, local: FsProvider): FsProvider;
+
+// @public
 export type AcpPermissionApprover = (request: AcpPermissionRequest, signal: AbortSignal) => AcpPermissionDecision | undefined | Promise<AcpPermissionDecision | undefined>;
 
 // @public
@@ -194,6 +213,15 @@ export type AcpSessionSummary = {
     title?: string;
     updatedAt?: string;
 };
+
+// @public
+export interface AcpShellOptions {
+    outputByteLimit?: number;
+    shell?: readonly [string, ...string[]];
+}
+
+// @public
+export function acpShellProvider(bridge: AcpClientBridge, options?: AcpShellOptions): ShellProvider;
 
 // @public
 export const AGENT_EVENT_SCHEMA_VERSION: 1;
@@ -530,6 +558,7 @@ export class AgentSession<TObject = unknown> {
 
 // @public
 export interface AgentSessionContext {
+    client: AcpClientBridge;
     lifetimeSignal: AbortSignal;
     mcpTools?: Record<string, NamedToolDescriptor>;
     sessionId: string;
@@ -2148,6 +2177,12 @@ type Cost = {
         [key: string]: unknown;
     } | null;
 };
+
+// @public
+export function createAcpFsTools(bridge: AcpClientBridge, local: FsProvider, options?: FsToolsOptions): DefinedTool[];
+
+// @public
+export function createAcpTerminalTools(bridge: AcpClientBridge, options?: ShellToolOptions & AcpShellOptions): DefinedTool[];
 
 // @public
 export function createAgent<TOutput extends StandardSchemaV1 = StandardSchemaV1>(config?: CreateAgentConfig<TOutput>): SimpleAgent<InferSchemaOutput<TOutput>>;

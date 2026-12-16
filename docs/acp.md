@@ -120,13 +120,51 @@ non-object `params` reads as `{}`. A malformed line never stops the server.
 - Model selection and config options other than the mode.
 - Exclusive ownership of a kept session across connections or processes: two
   processes serving the same `--sessions` directory can open the same session.
-- The client's `fs/*` and `terminal/*` methods: the agent reads files and runs
-  commands with its own tools ([Workspace tools](./workspace-tools.md)), not
-  through the editor.
+- The editor's `fs/*` and `terminal/*` methods for a shared agent: only a
+  factory-mode agent can use them (see [Editor files and terminals](#editor-files-and-terminals)).
 - Image, audio and embedded-resource prompt blocks (text prompts only).
 - `plan` updates, and `allow_always` /
   `reject_always` permission options.
 - Authentication (`authMethods` is empty): provider keys come from the environment.
+
+## Editor files and terminals
+
+By default the agent reads files and runs commands with its own tools
+([Workspace tools](./workspace-tools.md)). A factory-mode agent can send them
+through the editor instead, from its session's `context.client`:
+
+```ts
+import { createAcpFsTools, createAcpTerminalTools, createAgent, NodeWorkspace, serveAcp } from 'lousho';
+
+await serveAcp({
+  factory: ({ workspace, client }) => createAgent({
+    provider,
+    tools: [
+      ...createAcpFsTools(client, new NodeWorkspace({ root: workspace.cwd })),
+      ...createAcpTerminalTools(client),
+    ],
+  }),
+}, { input, write });
+```
+
+- `createAcpFsTools()` gives the usual file tools. When the editor advertised
+  `fs.readTextFile` in `initialize`, `read_file` and `edit_file` read through
+  `fs/read_text_file`, so they see unsaved changes; with `fs.writeTextFile`,
+  writes go to `fs/write_text_file` and land in the editor's buffers. Listing,
+  `stat`, `glob`, `grep`, deleting and making directories always use the
+  local workspace, because ACP has no methods for them; `grep` therefore
+  searches the files on disk, not unsaved buffers.
+- `createAcpTerminalTools()` gives the `shell` tool, running each command as
+  `/bin/sh -c <command>` in its own editor terminal (`terminal/create`, then
+  `wait_for_exit`, `output` and `release`). A timeout, a cancelled turn or a
+  closed session kills the terminal first. The output is stdout and stderr
+  together, as the editor reports it, and the editor keeps at most 1,000,000
+  bytes of it (`outputByteLimit`). It returns no tools when the editor did not
+  advertise `terminal`, so a factory can always include it.
+- Paths are sent as absolute paths inside the session's `cwd`; a path that
+  leaves it is refused before anything is sent. A bridge only sends the `fs/*`
+  and `terminal/*` methods the editor advertised, always under its own
+  session id.
 
 ## Keeping sessions
 

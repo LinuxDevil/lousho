@@ -33,6 +33,7 @@ import { newId } from '../utils/id';
 import { VERSION } from '../version';
 import { verifyWorkspace, type VerifyWorkspaceOptions, type WorkspaceVerificationReport } from '../execution/verifyWorkspace';
 import { SDKError } from '../execution/errors';
+import type { AcpClientBridge, AcpClientCapabilities } from './acpClientTools';
 import { AcpHistory, replayUpdateOf } from './acpHistory';
 import { configOptionsOf, isModeWithin, MODE_CONFIG_ID, modeStateOf, modesWithin } from './acpModes';
 import { PROMPT_CAPABILITIES, promptText } from './acpPrompt';
@@ -68,6 +69,8 @@ interface RpcMessage {
   params?: Json;
   result?: Json;
   error?: unknown;
+  /** Set on the answer that stands in for a request settled by an abort or by the connection closing. */
+  settledBy?: 'abort' | 'close';
 }
 interface AcpSession extends SessionLifecycle {
   sdk: AgentSession;
@@ -122,6 +125,24 @@ const LIST_PAGE = 50;
 const sessionNotFound = (sessionId: string) => new RpcError(-32002, `Session '${sessionId}' was not found.`, { sessionId });
 const methodNotFound = (method: string) => new RpcError(-32601, `Method not found: ${method}`);
 
+/** The client methods a session's bridge may call, and the capability each needs. */
+const BRIDGED: ReadonlyMap<string, keyof AcpClientCapabilities> = new Map([
+  [CLIENT_METHODS.fs_read_text_file, 'readTextFile'],
+  [CLIENT_METHODS.fs_write_text_file, 'writeTextFile'],
+  [CLIENT_METHODS.terminal_create, 'terminal'],
+  [CLIENT_METHODS.terminal_output, 'terminal'],
+  [CLIENT_METHODS.terminal_wait_for_exit, 'terminal'],
+  [CLIENT_METHODS.terminal_kill, 'terminal'],
+  [CLIENT_METHODS.terminal_release, 'terminal'],
+]);
+
+/** `clientCapabilities` from `initialize`; anything but a literal `true` counts as not advertised. */
+function clientCapabilitiesOf(params: Json): AcpClientCapabilities {
+  const capabilities = isObject(params.clientCapabilities) ? params.clientCapabilities : {};
+  const fs = isObject(capabilities.fs) ? capabilities.fs : {};
+  return { readTextFile: fs.readTextFile === true, writeTextFile: fs.writeTextFile === true, terminal: capabilities.terminal === true };
+}
+
 /** The `sessionId` of a request about a stored session; one that no store could hold reads as not found. */
 function storedIdOf(params: Json, method: string): string {
   const { sessionId } = params;
@@ -159,6 +180,7 @@ class AcpConnection {
   private readonly inFlight = new Set<Promise<unknown>>();
   private nextRequest = 0;
   private closing?: Promise<void>;
+  private clientCapabilities: AcpClientCapabilities = { readTextFile: false, writeTextFile: false, terminal: false };
   private readonly methods = new Map<string, (params: Json) => Json | Promise<Json>>([
     [AGENT_METHODS.initialize, (params) => this.initialize(params)],
     [AGENT_METHODS.session_new, (params) => this.newSession(params)],
@@ -193,6 +215,7 @@ class AcpConnection {
     if (typeof protocolVersion !== 'number' || !Number.isInteger(protocolVersion) || protocolVersion < 0 || protocolVersion > 65535) {
       throw new RpcError(-32602, 'initialize needs protocolVersion, an integer from 0 to 65535.');
     }
+    this.clientCapabilities = clientCapabilitiesOf(params);
     return {
       protocolVersion: PROTOCOL_VERSION,
       agentInfo: { name: 'lousho', version: VERSION },
@@ -219,7 +242,7 @@ class AcpConnection {
   private request(method: string, params: Json, signal: AbortSignal): Promise<RpcMessage> {
     const id = `lousho-${this.nextRequest++}`;
     return new Promise((resolve) => {
-      const cancelled = () => settle({ result: { outcome: { outcome: 'cancelled' } } });
+      const cancelled = () => settle({ result: { outcome: { outcome: 'cancelled' } }, settledBy: 'abort' });
       const settle = (message: RpcMessage) => {
         signal.removeEventListener('abort', cancelled);
         this.waiting.delete(id);
@@ -230,6 +253,31 @@ class AcpConnection {
       this.waiting.set(id, settle);
       this.send({ id, method, params });
     });
+  }
+
+  /** A session's view of the client: only the `fs/*` and `terminal/*` methods it advertised, under the session's id. */
+  private bridge(sessionId: string, cwd: string, lifetimeSignal: AbortSignal): AcpClientBridge {
+    const capabilities = { ...this.clientCapabilities };
+    return {
+      sessionId,
+      cwd,
+      capabilities,
+      lifetimeSignal,
+      request: async (method, params, signal) => {
+        const needs = BRIDGED.get(method);
+        if (!needs) throw new Error(`${method} is not a client method a session may call.`);
+        if (!capabilities[needs]) throw new Error(`The ACP client did not advertise ${method}.`);
+        if (this.closing) throw new Error('The ACP connection has closed.');
+        const answer = await this.request(method, { ...params, sessionId }, signal ?? new AbortController().signal);
+        if (answer.settledBy === 'close') throw new Error('The ACP connection has closed.');
+        if (answer.settledBy === 'abort') throw signal?.reason instanceof Error ? signal.reason : new Error(`${method} was cancelled.`);
+        if (answer.error !== undefined) {
+          const message = isObject(answer.error) && typeof answer.error.message === 'string' ? answer.error.message : 'unknown error';
+          throw new Error(`The editor refused ${method}: ${message}`);
+        }
+        return isObject(answer.result) ? answer.result : {};
+      },
+    };
   }
 
   /** The ACP session `params.sessionId` names; an unknown id is an invalid-params error. */
@@ -326,7 +374,13 @@ class AcpConnection {
       const mcpTools = policy && mcpServers.length > 0
         ? await new SessionMcpManager(lifecycle.resources, lifecycle.lifetime.signal).connect(await authorizeSessionMcp(mcpServers, policy, workspace))
         : undefined;
-      const context: AgentSessionContext = { sessionId, workspace, lifetimeSignal: lifecycle.lifetime.signal, ...(mcpTools && { mcpTools }) };
+      const context: AgentSessionContext = {
+        sessionId,
+        workspace,
+        lifetimeSignal: lifecycle.lifetime.signal,
+        client: this.bridge(sessionId, cwd, lifecycle.lifetime.signal),
+        ...(mcpTools && { mcpTools }),
+      };
       const agent = isFactory(this.source) ? await this.source.factory(context) : this.source;
       if (isFactory(this.source)) {
         lifecycle.resources.add(() => agent.close());
@@ -725,7 +779,7 @@ class AcpConnection {
         session.history?.metadata({ status: 'closed' });
         await session.history?.flush().catch(() => undefined);
       });
-      for (const settle of [...this.waiting.values()]) settle({ result: { outcome: { outcome: 'cancelled' } } });
+      for (const settle of [...this.waiting.values()]) settle({ result: { outcome: { outcome: 'cancelled' } }, settledBy: 'close' });
       await settled;
       this.sessions.clear();
       await Promise.all(closed);

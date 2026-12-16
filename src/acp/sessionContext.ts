@@ -1,5 +1,6 @@
 import type { SimpleAgent } from '../createAgent';
 import type { NamedToolDescriptor } from '../types';
+import type { AcpClientBridge } from './acpClientTools';
 
 /** Which MCP servers listed by the client in `session/new` a factory-mode session may connect. */
 export interface SessionMcpPolicy {
@@ -28,6 +29,11 @@ export interface AgentSessionContext {
   lifetimeSignal: AbortSignal;
   /** Tools of the session's own MCP servers, keyed `acp_<server>__<tool>`; their connections close with the session. */
   mcpTools?: Record<string, NamedToolDescriptor>;
+  /**
+   * The ACP client (the editor) as seen from this session, for `createAcpFsTools()` and `createAcpTerminalTools()`:
+   * its `fs/*` and `terminal/*` methods, limited to what it advertised in `initialize`.
+   */
+  client: AcpClientBridge;
 }
 
 /** Builds the dedicated agent of one ACP session; the server owns it and closes it with the session. */
