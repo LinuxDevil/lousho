@@ -110,8 +110,12 @@ jobs:
       - name: Remove group and world write access from the Node install for the MCP stdio trust gate
         if: runner.os != 'Windows'
         run: |
-          d="$(dirname "$(command -v node)")"
-          while [ "$d" != "/" ]; do sudo chmod go-w "$d"; d="$(dirname "$d")"; done
+          # The Node 24 tool cache ships the binary itself as world-writable, so clear the file too.
+          for bin in "$(command -v node)" "$(readlink -f "$(command -v node)")"; do
+            sudo chmod go-w "$bin"
+            d="$(dirname "$bin")"
+            while [ "$d" != "/" ]; do sudo chmod go-w "$d"; d="$(dirname "$d")"; done
+          done
       - run: npm run build -- --no-dts
       # packages/create-lousho's own tests execFileSync its bin/cli.js, which needs ITS dist/index.js too.
       - run: npm run build --workspace=packages/create-lousho
