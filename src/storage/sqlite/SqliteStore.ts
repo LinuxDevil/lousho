@@ -1,6 +1,6 @@
 import type { CheckpointStore } from '../../execution/checkpoint';
 import type { ApprovalStore } from '../../execution/ApprovalGate';
-import type { SessionStore } from '../../session/sessionStore';
+import type { SessionHistoryStore } from '../../session/sessionHistory';
 import { Connection } from './connection';
 import { SqliteApprovalStore, SqliteCheckpointStore, SqliteSessionStore, Statements } from './stores';
 import { SDKError } from '../../execution/errors';
@@ -61,8 +61,8 @@ export interface PruneResult {
  * ```
  */
 export class SqliteStore {
-  /** Session transcripts, for `agent.session({ store })`. */
-  readonly sessions: SessionStore;
+  /** Session transcripts, metadata and event history, for `agent.session({ store })`. */
+  readonly sessions: SessionHistoryStore;
   /** Durable-execution checkpoints, for `checkpointStore`. */
   readonly checkpoints: CheckpointStore;
   /** Pending tool approvals, for `approvalStore`. */
@@ -129,6 +129,15 @@ export class SqliteStore {
       };
       // Old history entries go too; the count stays the checkpoints deleted.
       prune('checkpoint_history', 'id', 'session_id', 'saved_at', paused.checkpoints);
+      const staleHistory = this.sql
+        .get('SELECT id FROM session_meta WHERE updated_at < ? AND id NOT IN (SELECT id FROM sessions WHERE updated_at >= ?)')
+        .all(cutoff, cutoff)
+        .map((row) => String(row.id))
+        .filter((id) => !paused.sessions.has(id));
+      for (const id of staleHistory) {
+        this.sql.get('DELETE FROM session_events WHERE session_id = ?').run(id);
+        this.sql.get('DELETE FROM session_meta WHERE id = ?').run(id);
+      }
       return {
         sessions: prune('sessions', 'id', 'id', 'updated_at', paused.sessions),
         checkpoints: prune('checkpoints', 'session_id', 'session_id', 'updated_at', paused.checkpoints),

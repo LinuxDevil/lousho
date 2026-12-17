@@ -23,6 +23,7 @@ import {
   enforcedApprovalReason,
   permissionModeOf,
   permissionModeVerdict,
+  permissionPolicyVersion,
   reportHookDenial,
   reportPermission,
   type PermissionDecisionEntry,
@@ -240,6 +241,29 @@ export async function gateToolCall(toolCall: ToolCall, ctx: ToolCallContext, hoo
   }
 }
 
+export async function recheckApprovedCall(
+  toolCall: ToolCall,
+  ctx: ToolCallContext,
+  args: Record<string, unknown>,
+  edited: boolean
+): Promise<{ rejection: ToolCallOutcome } | { args: Record<string, unknown> }> {
+  const mode = ctx.scope ? permissionModeOf(ctx.scope.runtime) : 'default';
+  const { entry, gate } = await checkPermissionRules(toolCall, ctx, args, mode);
+  if (gate?.rejection) {
+    if (entry && ctx.scope) reportPermission(ctx.scope.runtime, entry);
+    return { rejection: gate.rejection };
+  }
+  const own = await checkNeedsApproval(toolCall, ctx, args);
+  if (own.rejection) {
+    if (entry && ctx.scope) reportPermission(ctx.scope.runtime, { ...entry, decision: 'deny', ...(own.denied?.reason !== undefined && { reason: own.denied.reason }) });
+    return { rejection: own.rejection };
+  }
+  const checked = ctx.scope && edited
+    ? await checkToolGuardrails({ ...ctx.scope.runtime, guardrailParentSpanId: ctx.scope.spanId }, { toolName: toolCall.function.name, args, messages: ctx.messages })
+    : args;
+  return { args: checked };
+}
+
 /**
  * What the run's permission mode does with a call that was not denied
  * (see `permissionModeVerdict()`): the new gate and the audit fields, or
@@ -388,7 +412,7 @@ async function checkNeedsApproval(
     };
     const outcome = await resolveNeedsApproval(toolDesc, args, check);
     // A human approved this very call earlier in the session with `remember: 'session'`.
-    if ((outcome === true || outcome === 'ask') && rememberedApproval(ctx.messages, toolCall.function.name, args)) return { requiresApproval: false };
+    if ((outcome === true || outcome === 'ask') && rememberedApproval(ctx.messages, toolCall.function.name, args, ctx.scope && permissionPolicyVersion(ctx.scope.runtime.permissions))) return { requiresApproval: false };
     return approvalGate(toolCall, outcome);
   } catch (error) {
     return { requiresApproval: false, rejection: thrownToolFailure(toolCall, error, ctx) };

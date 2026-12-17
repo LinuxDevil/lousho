@@ -27,7 +27,7 @@ import { homedir } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import { SDKError } from '../execution/errors';
 import { SubagentApprovalPause } from '../execution/subagentRuntime';
-import { checkPermission, type PermissionRule } from '../execution/permissions';
+import { approvalBinding, boundByLeadPermissions, checkPermission, intersectPermissions, LEAD_PERMISSIONS, type PermissionRule } from '../execution/permissions';
 import type { PendingApproval } from '../execution/ApprovalGate';
 import type { AgentEventUsage } from '../execution/agentEvents';
 import { loadOptionalPeer } from '../providers/optionalPeer';
@@ -209,11 +209,6 @@ function gateToolCall(
   sessionId: string
 ) {
   return async function onPiToolCall(event: PiToolCallEvent): Promise<PiToolCallResult | undefined> {
-    const approved = state.onceAllowed.findIndex((once) => once.toolName === event.toolName && isDeepStrictEqual(once.args, event.input));
-    if (approved >= 0) {
-      state.onceAllowed.splice(approved, 1);
-      return undefined;
-    }
     const entry = await checkPermission(
       { permissions },
       { toolName: event.toolName, toolCallId: event.toolCallId, sessionId, args: event.input }
@@ -221,6 +216,11 @@ function gateToolCall(
     const action = entry?.decision ?? 'default';
     if (action === 'deny') {
       return { block: true, reason: entry?.rule?.reason ?? 'Denied by the sub-agent permission rules.' };
+    }
+    const approved = state.onceAllowed.findIndex((once) => once.toolName === event.toolName && isDeepStrictEqual(once.args, event.input));
+    if (approved >= 0) {
+      state.onceAllowed.splice(approved, 1);
+      return undefined;
     }
     if (action === 'ask') {
       if (!pausable) {
@@ -236,6 +236,7 @@ function gateToolCall(
         toolName: event.toolName,
         args: structuredClone(event.input),
         createdAt: new Date().toISOString(),
+        binding: approvalBinding({ permissions, sessionId }, event.toolName, event.input),
         ...(ttlMs !== undefined && { expiresAt: new Date(Date.now() + ttlMs).toISOString() }),
       };
       return { block: true, terminate: true, reason: 'Blocked: waiting for the user to approve this call.' };
@@ -548,7 +549,8 @@ export function piAgent(options: PiAgentOptions): RemoteSubagent {
       };
 
       const sessionManager = openSessionManager(pi, ctx, run.decision);
-      const gate = makeGate(options.permissions, run.pausable === true, ctx.id);
+      const lead = (run as { [LEAD_PERMISSIONS]?: readonly PermissionRule[] })[LEAD_PERMISSIONS];
+      const gate = makeGate(intersectPermissions(lead, options.permissions), run.pausable === true, ctx.id);
       const session = await startSession(pi, options, ctx, sessionManager, gate);
 
       const signal = run.signal;
@@ -574,5 +576,5 @@ export function piAgent(options: PiAgentOptions): RemoteSubagent {
       }
     },
   };
-  return defineRemoteSubagent(agent);
+  return boundByLeadPermissions(defineRemoteSubagent(agent));
 }

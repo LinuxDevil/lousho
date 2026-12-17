@@ -160,6 +160,15 @@ class AgentSession<TObject = unknown> {
 export function always(): true;
 
 // @public
+interface ApprovalBinding {
+    policyVersion: string;
+    resource: string;
+    sessionId?: string;
+    toolName: string;
+    turnId?: string;
+}
+
+// @public
 interface ApprovalCheckContext {
     messages: readonly Message[];
     principal?: Readonly<Principal>;
@@ -176,6 +185,7 @@ interface ApprovalDecision {
     // (undocumented)
     approved: boolean;
     args?: Record<string, unknown>;
+    binding?: Partial<ApprovalBinding>;
     // (undocumented)
     id: string;
     // (undocumented)
@@ -524,6 +534,7 @@ export interface ConnectMcpOptions {
     logger?: Logger;
     onError?: 'throw' | 'skip';
     onToolsChanged?: (tools: Record<string, NamedToolDescriptor>) => void;
+    signal?: AbortSignal;
     tokens?: OAuthTokenStore;
 }
 
@@ -1773,6 +1784,7 @@ interface PendingApproval {
     agentId?: string;
     // (undocumented)
     args: Record<string, unknown>;
+    binding?: ApprovalBinding;
     // (undocumented)
     createdAt: string;
     expiresAt?: string;

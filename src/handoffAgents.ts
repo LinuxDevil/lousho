@@ -12,6 +12,7 @@ import type { SubagentSpec } from './execution/delegation';
 import type { HandoffTarget, ResolvedHandoff } from './execution/handoffRun';
 import { inheritGuardrails } from './execution/ioGuardrails';
 import { ConfigurationError } from './execution/errors';
+import { intersectPermissions } from './execution/permissions';
 import { isRemoteSubagent } from './subagents/remoteAgent';
 import { handoff, isHandoff, type Handoff, type HandoffOptions } from './handoffs';
 
@@ -165,12 +166,11 @@ type LeadRunOptions = Omit<SubagentSpec, 'agent' | 'provider' | 'toolRegistry' |
 
 /**
  * A target's spec as it runs inside the lead's run: its own agent, provider,
- * tools, skills, sub-agents, reasoning, model settings and tool search; the lead's guardrails and
- * permission rules first, then its own; everything else the lead's.
+ * tools, skills, sub-agents, reasoning, model settings and tool search; the lead's guardrails first, then its own;
+ * the intersection of the lead's permission rules and its own; everything else the lead's.
  */
 function asTarget(spec: SubagentSpec, lead: LeadRunOptions): SubagentSpec {
   const { output: _output, ...own } = spec;
-  const permissions = lead.permissions && own.permissions ? [...lead.permissions, ...own.permissions] : (lead.permissions ?? own.permissions);
   return {
     ...own,
     ...lead,
@@ -181,7 +181,7 @@ function asTarget(spec: SubagentSpec, lead: LeadRunOptions): SubagentSpec {
     // Its own deferred tools are searched with its own tuning (docs/tool-search.md), never the lead's.
     toolSearch: own.toolSearch,
     guardrails: inheritGuardrails(lead.guardrails, own.guardrails),
-    permissions,
+    permissions: intersectPermissions(lead.permissions, own.permissions),
   };
 }
 

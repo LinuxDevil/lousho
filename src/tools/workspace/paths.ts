@@ -58,12 +58,19 @@ function collapseSegments(original: string, unified: string, windows: boolean): 
   return out;
 }
 
+/** `segment` without its trailing dots and spaces, in linear time (a `/[ .]+$/` replace is quadratic on long runs). */
+function dropTrailingDotsAndSpaces(segment: string): string {
+  let end = segment.length;
+  while (end > 0 && (segment[end - 1] === ' ' || segment[end - 1] === '.')) end--;
+  return segment.slice(0, end);
+}
+
 /**
  * Windows silently drops trailing dots and spaces (`'.. '` opens `'..'`), so
  * a segment made only of dots/spaces is refused, as are device names.
  */
 function assertWindowsSegment(original: string, segment: string): void {
-  const effective = segment.replace(/[ .]+$/, '');
+  const effective = dropTrailingDotsAndSpaces(segment);
   if (effective === '') {
     throw outside(original, 'segments made only of dots and spaces are not allowed on Windows');
   }
@@ -136,7 +143,7 @@ const TEMPLATE_SUFFIX = /\.(example|sample|template)$/;
  * `.git`). On Windows an 8.3 short-name alias (`GIT~1`) is denied too.
  */
 export function createDenyTest(names: readonly string[], platform: string = process.platform): DeniedSegment {
-  const effective = (segment: string) => segment.replace(/[ .]+$/, '').toLowerCase();
+  const effective = (segment: string) => dropTrailingDotsAndSpaces(segment).toLowerCase();
   const all = names.map(effective).filter((name) => name !== '');
   const prefixes = all.filter((name) => name.endsWith('*') && name.length > 1).map((name) => name.slice(0, -1));
   const denied = new Set(all.filter((name) => !name.endsWith('*')));

@@ -15,9 +15,11 @@ import type { ApprovalCheckContext, ApprovalOutcome, ToolDescriptor } from '../t
 import type { HostedTool } from '../tools/hosted';
 import { SDKError } from '../utils/sdkError';
 import { ConfigurationError } from './errors';
-import { ASK_QUESTION_TOOL_NAME } from './ApprovalGate';
+import { ASK_QUESTION_TOOL_NAME, type ApprovalBinding } from './ApprovalGate';
+import { approvalResource } from '../tools/approvalPolicies';
 import type { Principal } from '../auth/types';
 import { closestMatch } from '../utils/closestMatch';
+import { cyrb53 } from '../utils/cyrb53';
 
 export { APPROVAL_TTL_RULE, isApprovalTtl, MAX_APPROVAL_TTL_MS } from './approvalTtl';
 
@@ -280,30 +282,105 @@ const READ_ONLY_HOSTED_TYPES: ReadonlySet<HostedTool['type']> = new Set<HostedTo
  * runs a hosted tool inside the request, so no per-call check can stop it:
  * plan mode leaves out every hosted tool that is not read-only (`webSearch()`
  * and `fileSearch()` stay). The other modes send them all (a hosted call never
- * asks, so `dontAsk` has nothing to refuse).
+ * asks, so `dontAsk` has nothing to refuse). A hosted tool an unconditional
+ * `deny` rule names is left out in every mode.
  */
-export function hostedToolsInMode(hostedTools: readonly HostedTool[] | undefined, mode: PermissionMode): readonly HostedTool[] | undefined {
-  if (mode !== 'plan' || !hostedTools) return hostedTools;
-  return hostedTools.filter((tool) => READ_ONLY_HOSTED_TYPES.has(tool.type));
+export function hostedToolsInMode(
+  hostedTools: readonly HostedTool[] | undefined,
+  mode: PermissionMode,
+  rules?: readonly PermissionRule[]
+): readonly HostedTool[] | undefined {
+  if (!hostedTools) return hostedTools;
+  const allowed = rules ? hostedTools.filter((tool) => !deniedOutright(rules, tool.name)) : hostedTools;
+  if (mode !== 'plan') return allowed.length === hostedTools.length ? hostedTools : allowed;
+  return allowed.filter((tool) => READ_ONLY_HOSTED_TYPES.has(tool.type));
+}
+
+function deniedOutright(rules: readonly PermissionRule[], toolName: string): boolean {
+  return layersOf(rules).some((layer) => {
+    const rule = layer.find((candidate) => matchesTool(candidate.tool, toolName));
+    return rule?.action === 'deny' && !rule.when;
+  });
 }
 
 /**
- * A sub-agent's mode: the lead's while the lead's is not `'default'`,
- * else the sub-agent's own - except that a sub-agent whose own mode is
- * `'plan'` stays in plan mode whatever the lead's is. A function, so a switch
- * of the lead's mode applies to the sub-agent's next tool call too.
+ * A sub-agent's mode: the stricter of the lead's and its own, so a
+ * sub-agent can narrow the lead's mode but never widen it. A function, so a
+ * switch of the lead's mode applies to the sub-agent's next tool call too.
  */
 export function inheritPermissionMode(
   lead: PermissionOptions['permissionMode'],
   own: PermissionOptions['permissionMode']
 ): PermissionOptions['permissionMode'] {
-  if (lead === undefined) return own;
   if (own === undefined) return lead;
-  return () => {
-    const mode = permissionModeOf({ permissionMode: lead });
-    const ownMode = permissionModeOf({ permissionMode: own });
-    return mode === 'default' || ownMode === 'plan' ? ownMode : mode;
+  return () => stricterPermissionMode(permissionModeOf({ permissionMode: lead }), permissionModeOf({ permissionMode: own }));
+}
+
+const MODE_STRICTNESS: Readonly<Record<PermissionMode, number>> = { bypassPermissions: 0, acceptEdits: 1, default: 2, dontAsk: 3, plan: 4 };
+
+export function stricterPermissionMode(a: PermissionMode, b: PermissionMode): PermissionMode {
+  return MODE_STRICTNESS[b] > MODE_STRICTNESS[a] ? b : a;
+}
+
+const permissionLayers = new WeakMap<readonly PermissionRule[], readonly (readonly PermissionRule[])[]>();
+
+function layersOf(rules: readonly PermissionRule[]): readonly (readonly PermissionRule[])[] {
+  return permissionLayers.get(rules) ?? [rules];
+}
+
+export function intersectPermissions(
+  parent: readonly PermissionRule[] | undefined,
+  own: readonly PermissionRule[] | undefined
+): readonly PermissionRule[] | undefined {
+  if (!own) return parent;
+  const root = parent ?? [];
+  const combined = [...root, ...own];
+  permissionLayers.set(combined, [...layersOf(root), ...layersOf(own)]);
+  return combined;
+}
+
+export function hasHardRestriction(rules: readonly PermissionRule[] | undefined): boolean {
+  return (rules ?? []).some((rule) => rule.action === 'deny' || rule.action === 'ask');
+}
+
+export function permissionPolicyVersion(rules: readonly PermissionRule[] | undefined): string {
+  const matcherKey = (matcher: PermissionToolMatcher): unknown =>
+    typeof matcher === 'string' ? matcher : matcher instanceof RegExp ? String(matcher) : matcher.map(matcherKey);
+  const layers = rules ? layersOf(rules) : [];
+  return cyrb53(
+    JSON.stringify(
+      layers.map((layer) => layer.map((rule) => [matcherKey(rule.tool), rule.action, rule.reason ?? null, rule.ttlMs ?? null, rule.when ? String(rule.when) : null]))
+    )
+  );
+}
+
+export function approvalBinding(
+  runtime: Pick<ExecuteOptions, 'permissions' | 'sessionId' | 'contextSessionId' | 'metadata'>,
+  toolName: string,
+  args: Record<string, unknown>
+): ApprovalBinding {
+  const sessionId = runtime.contextSessionId ?? runtime.sessionId;
+  const turnId = runtime.metadata?.['lousho.com/turnId'];
+  return {
+    ...(sessionId !== undefined && { sessionId }),
+    toolName,
+    resource: approvalResource(toolName, args),
+    policyVersion: permissionPolicyVersion(runtime.permissions),
+    ...(typeof turnId === 'string' && { turnId }),
   };
+}
+
+export const LEAD_PERMISSIONS = Symbol('lousho.leadPermissions');
+
+const boundedRemotes = new WeakSet<object>();
+
+export function boundByLeadPermissions<T extends object>(agent: T): T {
+  boundedRemotes.add(agent);
+  return agent;
+}
+
+export function isBoundByLeadPermissions(agent: object): boolean {
+  return boundedRemotes.has(agent);
 }
 
 /** A rule that runs the matching tools without approval. */
@@ -406,6 +483,31 @@ async function firstMatch(
   return -1;
 }
 
+const RESTRICTING_ACTIONS: readonly PermissionAction[] = ['deny', 'ask'];
+
+async function decidingMatch(
+  rules: readonly PermissionRule[],
+  args: Record<string, unknown>,
+  ctx: PermissionContext
+): Promise<number> {
+  const layers = permissionLayers.get(rules);
+  if (!layers) return firstMatch(rules, args, ctx);
+  const matches: number[] = [];
+  let offset = 0;
+  for (const layer of layers) {
+    const index = await firstMatch(layer, args, ctx);
+    if (index !== -1) matches.push(offset + index);
+    offset += layer.length;
+  }
+  for (const action of RESTRICTING_ACTIONS) {
+    const index = matches.find((match) => rules[match]?.action === action);
+    if (index !== undefined) return index;
+  }
+  const rootLength = layers[0]?.length ?? 0;
+  const rootAllow = matches.find((match) => match < rootLength && rules[match]?.action === 'allow');
+  return rootAllow ?? -1;
+}
+
 /**
  * Checks `call` against the run's permission rules and returns the audit
  * entry, which the caller reports with {@link reportPermission} once the
@@ -422,7 +524,7 @@ export async function checkPermission(
   const { permissions = [] } = runtime;
   if (!audited(runtime, mode)) return undefined;
   const { args, ...ctx } = call;
-  const index = await firstMatch(permissions, args, ctx);
+  const index = await decidingMatch(permissions, args, ctx);
   const rule = permissions[index] as PermissionRule | undefined;
   return {
     ...decisionEntry(runtime, call, rule?.action ?? 'default'),

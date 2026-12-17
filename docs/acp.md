@@ -55,10 +55,17 @@ Protocol version 1. The agent answers:
 
 | Method | What it does |
 | ------ | ------------ |
-| `initialize` | Returns `protocolVersion: 1`, `loadSession: false`, text-only prompt capabilities and no auth methods. |
-| `session/new` | Opens an SDK session (`agent.session()`): the prompts of one ACP session share their history. Returns `{ sessionId }`. `cwd` and `mcpServers` are ignored; give the agent its MCP servers in its own config. |
+| `initialize` | Returns `protocolVersion: 1`, `agentInfo`, the prompt capabilities, `sessionCapabilities` and no auth methods. `loadSession` and the `list`, `resume` and `delete` session capabilities are advertised only when sessions are kept in a store with history (see [Keeping sessions](#keeping-sessions)); `close` always is. |
+| `session/new` | Opens an SDK session (`agent.session()`): the prompts of one ACP session share their history. Returns `{ sessionId }` with the session's [modes](#session-modes) as `configOptions` and legacy `modes`. `cwd` and `mcpServers` are ignored; give the agent its MCP servers in its own config. |
 | `session/prompt` | Runs one turn. Text blocks are the input; a `resource_link` block becomes a Markdown link to its URI. Resolves to `{ stopReason }` when the turn ends. |
 | `session/cancel` (notification) | Aborts the session's running turn: its `session/prompt` resolves to `{ stopReason: 'cancelled' }`, and a permission request still open counts as rejected. |
+| `session/close` | Cancels the session's running turn as `session/cancel` does, waits for it to end, releases the session's agent and MCP servers, and marks a kept session `closed`. An unknown or already closed session answers `-32002` with `data.sessionId`. |
+| `session/load` | Kept sessions only. Reopens a session in the `cwd` it was opened in, sends its earlier user messages, agent messages, surfaced reasoning and finished tool calls as `session/update`s (each with its turn id in `_meta`), then answers with the session's `configOptions` and `modes`. Approvals, permission requests and system prompts are never replayed. |
+| `session/resume` | Kept sessions only. Reopens a session like `session/load` without replaying anything. |
+| `session/list` | Kept sessions only. Lists sessions newest first, 50 a page with `nextCursor`, optionally filtered by `cwd`: each with `sessionId`, `cwd`, `title` (the first line of its first prompt) and `updatedAt`. |
+| `session/delete` | Kept sessions only. Removes a session that is not open on this connection, with its transcript and history. |
+| `session/set_config_option` | Sets the `mode` option to one of the [session modes](#session-modes) it lists, and answers with every config option. Any other option, a boolean value or a mode it does not list answers `-32602`. |
+| `session/set_mode` | The legacy way to switch the mode: `modeId` is one of the listed modes. Answers `{}`. |
 
 While a turn runs the agent sends `session/update` notifications:
 
@@ -77,6 +84,16 @@ request with the tool call and two options, `allow` (Allow, `allow_once`) and
 `agent.approvals.streamResolve()` and the continued turn keeps streaming
 updates; a rejection marks the tool call `failed` and the model carries on.
 A turn may ask several times.
+
+<a id="session-modes"></a>**Session modes.** The session's mode is its
+[permission mode](./permission-modes.md). The client may pick the agent's own
+mode (its `permissionMode`, `default` unless set) or any stricter one, never a
+wider one, so an agent that runs in `default` offers `default`, `dontAsk` and
+`plan`, and one that runs in `acceptEdits` also offers `acceptEdits`. A switch
+applies from the session's next tool call, even in the middle of a turn. A
+kept session records its mode and comes back in it, unless the agent's own
+mode is stricter by then, in which case it comes back in the agent's mode.
+Model selection is not offered yet.
 
 **Questions.** An `ask_question` pause (`askQuestion: true`) is not mapped to
 a permission request, because the user's answer can be free text. It ends the
@@ -100,14 +117,71 @@ non-object `params` reads as `{}`. A malformed line never stops the server.
 
 ## Not supported
 
-- `session/load` (`loadSession: false`) and session modes.
-- The client's `fs/*` and `terminal/*` methods: the agent reads files and runs
-  commands with its own tools ([Workspace tools](./workspace-tools.md)), not
-  through the editor.
+- Model selection and config options other than the mode.
+- Exclusive ownership of a kept session across connections or processes: two
+  processes serving the same `--sessions` directory can open the same session.
+- The editor's `fs/*` and `terminal/*` methods for a shared agent: only a
+  factory-mode agent can use them (see [Editor files and terminals](#editor-files-and-terminals)).
 - Image, audio and embedded-resource prompt blocks (text prompts only).
 - `plan` updates, and `allow_always` /
   `reject_always` permission options.
 - Authentication (`authMethods` is empty): provider keys come from the environment.
+
+## Editor files and terminals
+
+By default the agent reads files and runs commands with its own tools
+([Workspace tools](./workspace-tools.md)). A factory-mode agent can send them
+through the editor instead, from its session's `context.client`:
+
+```ts
+import * as readline from 'node:readline';
+import { createAcpFsTools, createAcpTerminalTools, createAgent, NodeWorkspace, serveAcp } from 'lousho';
+
+await serveAcp({
+  factory: ({ workspace, client }) => createAgent({
+    model: 'openai/gpt-4o-mini',
+    tools: [
+      ...createAcpFsTools(client, new NodeWorkspace({ root: workspace.cwd })),
+      ...createAcpTerminalTools(client),
+    ],
+  }),
+}, {
+  input: readline.createInterface({ input: process.stdin }),
+  write: (line) => process.stdout.write(`${line}\n`),
+});
+```
+
+- `createAcpFsTools()` gives the usual file tools. When the editor advertised
+  `fs.readTextFile` in `initialize`, `read_file` and `edit_file` read through
+  `fs/read_text_file`, so they see unsaved changes; with `fs.writeTextFile`,
+  writes go to `fs/write_text_file` and land in the editor's buffers. Listing,
+  `stat`, `glob`, `grep`, deleting and making directories always use the
+  local workspace, because ACP has no methods for them; `grep` therefore
+  searches the files on disk, not unsaved buffers.
+- `createAcpTerminalTools()` gives the `shell` tool, running each command as
+  `/bin/sh -c <command>` in its own editor terminal (`terminal/create`, then
+  `wait_for_exit`, `output` and `release`). A timeout, a cancelled turn or a
+  closed session kills the terminal first. The output is stdout and stderr
+  together, as the editor reports it, and the editor keeps at most 1,000,000
+  bytes of it (`outputByteLimit`). It returns no tools when the editor did not
+  advertise `terminal`, so a factory can always include it.
+- Paths are sent as absolute paths inside the session's `cwd`; a path that
+  leaves it is refused before anything is sent. A bridge only sends the `fs/*`
+  and `terminal/*` methods the editor advertised, always under its own
+  session id.
+
+## Keeping sessions
+
+By default a session lasts as long as the process. Start the server with
+`lousho acp <path> --sessions <dir>` (or pass `serveAcp()` a `store` whose
+`sessions` keep history, such as `fileStore(dir)` or a `SqliteStore`; a shared
+agent's own `store` counts too) and each session records its metadata (`cwd`,
+model, mode, title, `active` or `closed`) and its user-facing events next to its
+transcript. The editor can then list, load, resume and delete sessions after
+a restart. A session is loaded only in the `cwd` it was opened in, and a
+session that has an owner (set by your own code through the SDK) is never
+listed, loaded or deleted over ACP. Token deltas are not recorded; final
+messages, reasoning, tool calls and plans are.
 
 ## In code
 

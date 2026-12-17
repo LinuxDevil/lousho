@@ -26,6 +26,15 @@ interface CommandEnvOptions {
   inheritEnv?: readonly string[] | true;
 }
 
+export const CODE_LOADING_ENV =
+  /^(?:LD_|DYLD_|BASH_FUNC_)|^(?:NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|PYTHONPATH|PYTHONSTARTUP|PYTHONHOME|PERL5OPT|PERL5LIB|PERLLIB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|GCONV_PATH|GLIBC_TUNABLES|GIT_SSH|GIT_SSH_COMMAND|BASH_ENV|ENV)$/i;
+
+export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+export function refusedEnvName(name: string): boolean {
+  return !ENV_NAME.test(name) || CODE_LOADING_ENV.test(name);
+}
+
 function currentHost(): CommandHost {
   return { env: process.env, platform: process.platform };
 }

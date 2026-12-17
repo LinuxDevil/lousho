@@ -430,6 +430,43 @@ naming the remote session and approval id to decide on the remote agent.
 build one against the same contract with `defineRemoteSubagent()` (below) or
 use the ready-made Pi adapter.
 
+## ACP agent sub-agents (`acpSubagent()`)
+
+`acpSubagent()` uses an external agent that speaks the
+[Agent Client Protocol](./acp.md), such as another `lousho acp` or any
+coding agent with an ACP mode, as a sub-agent:
+
+```ts
+import { acpSubagent, createAgent } from 'lousho';
+
+const coder = acpSubagent({
+  description: 'Edits code with an external coding agent',
+  agent: { id: 'coder', command: 'my-acp-agent', args: [], startupTimeoutMs: 30_000, requestTimeoutMs: 30_000, shutdownTimeoutMs: 5_000 },
+  cwd: process.cwd(),
+  approver: (request) => (request.toolCall.kind === 'read' ? { kind: 'allow_once' } : undefined),
+});
+const lead = createAgent({ provider, subagents: { coder } });
+// ...
+await coder.close();
+```
+
+- The agent process (`AcpClient`) starts on the first task and is shared by
+  every task until `close()`. If it exits, the task fails with
+  `LOUSHO_REMOTE_REQUEST_FAILED` and the next task starts it again.
+- Each task opens an ACP session in `cwd`. A `task` call that resumes a task
+  continues the same agent session while the process lives; after a restart
+  it starts a fresh one.
+- The lead's text is the agent's answer for the turn (its end kept when it is
+  longer than `maxSummaryChars`, default 8,000) and a footer with the status
+  (`completed`, `partial`, `blocked` for a refusal, `cancelled`), the stop
+  reason, the number of tool calls and the files the agent reports changing.
+  Those files are the agent's claim; check the workspace before relying on
+  them. `runTask()` gives the same as an `AcpSubagentResult` object.
+- Cancelling the lead cancels the agent's turn. The agent's permission
+  requests go to `approver` and are rejected without one; they never pause the
+  lead. The agent runs under its own permissions, so a lead with `deny` or
+  `ask` rules, or in plan mode, does not delegate to it.
+
 ## Pi coding-agent sub-agents (`piAgent()`)
 
 `piAgent()` runs a [Pi coding agent](https://github.com/earendil-works/pi)
