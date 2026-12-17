@@ -3,15 +3,33 @@
  * `send()` calls (and, for `FileSessionStore`, between processes).
  */
 
-import { mkdir, rm } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { mkdir, open, readdir, rm, stat } from 'node:fs/promises';
+import type { Stats } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import type { Message } from '../providers/llm';
 import { SDKError } from '../execution/errors';
 import { assertSessionId } from './sessionId';
 import { findLegacyFile, removeLegacyFile } from '../storage/fileNames';
-import { fileNameOf, legacyNamesOf, readTextFile, writeFileAtomic } from '../storage/atomicFile';
+import { fileNameOf, legacyNamesOf, readTextFile, syncDirectory, writeFileAtomic } from '../storage/atomicFile';
 import { withFileLock } from '../storage/fileLock';
 import { decodeBytes, encodeBytes } from '../storage/jsonBytes';
+import {
+  corruptHistory,
+  legacyMetadata,
+  mergeMetadata,
+  parseEventRecord,
+  parseMetadata,
+  pageOf,
+  planAppend,
+  type SessionEvent,
+  type SessionEventInput,
+  type SessionHistoryStore,
+  type SessionListOptions,
+  type SessionListPage,
+  type SessionMetadata,
+  type SessionMetadataInput,
+  type SessionReadEventsOptions,
+} from './sessionHistory';
 
 /**
  * The revision of a transcript, for {@link SessionStore.saveIf}: an opaque string that changes whenever
@@ -95,6 +113,97 @@ export class MemorySessionStore implements SessionStore {
   }
 }
 
+export const HISTORY_SUFFIX = '.history';
+
+interface EventLog {
+  events: SessionEvent[];
+  text: string;
+  cleanBytes: number;
+  missingNewline: boolean;
+}
+
+function historyPaths(dir: string, name: string): { dir: string; meta: string; events: string; lock: string } {
+  const historyDir = join(dir, `${name}${HISTORY_SUFFIX}`);
+  return { dir: historyDir, meta: join(historyDir, 'meta.json'), events: join(historyDir, 'events.ndjson'), lock: join(historyDir, 'lock') };
+}
+
+async function readEventLog(file: string, id: string): Promise<EventLog> {
+  const text = (await readTextFile(file)) ?? '';
+  const lines = text.split('\n');
+  const complete = lines.slice(0, -1);
+  const tail = lines[lines.length - 1];
+  const events: SessionEvent[] = [];
+  let cleanBytes = 0;
+  for (const [index, line] of complete.entries()) {
+    const event = parseEventRecord(line, decodeBytes);
+    if (!event) {
+      if (index === complete.length - 1) return { events, text, cleanBytes, missingNewline: false };
+      throw corruptHistory(id, 'event history');
+    }
+    events.push(event);
+    cleanBytes += Buffer.byteLength(line) + 1;
+  }
+  const last = parseEventRecord(tail, decodeBytes);
+  if (last && last.sequence === (events[events.length - 1]?.sequence ?? 0) + 1) {
+    events.push(last);
+    return { events, text, cleanBytes: cleanBytes + Buffer.byteLength(tail), missingNewline: true };
+  }
+  return { events, text, cleanBytes, missingNewline: false };
+}
+
+async function appendEventLines(file: string, log: EventLog, events: readonly SessionEvent[]): Promise<void> {
+  const torn = Buffer.byteLength(log.text) !== log.cleanBytes;
+  if (events.length === 0 && !torn) return;
+  const created = log.text === '';
+  const handle = await open(file, 'a');
+  try {
+    if (torn) await handle.truncate(log.cleanBytes);
+    await handle.appendFile(`${log.missingNewline ? '\n' : ''}${events.map((event) => `${JSON.stringify(event, encodeBytes)}\n`).join('')}`, 'utf8');
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  if (created) await syncDirectory(dirname(file));
+}
+
+async function readMetaFile(file: string, id: string): Promise<SessionMetadata | undefined> {
+  const raw = await readTextFile(file);
+  return raw === undefined ? undefined : parseMetadata(id, raw, decodeBytes);
+}
+
+async function writeMetaFile(file: string, metadata: SessionMetadata): Promise<void> {
+  await writeFileAtomic(file, JSON.stringify(metadata, encodeBytes));
+}
+
+async function ensureHistoryDir(dir: string): Promise<void> {
+  await mkdir(dir, { recursive: true });
+}
+
+async function listMetaFiles(dir: string): Promise<SessionMetadata[]> {
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  const found = await Promise.all(
+    names
+      .filter((name) => name.endsWith(HISTORY_SUFFIX))
+      .map(async (name) => {
+        const raw = await readTextFile(join(dir, name, 'meta.json')).catch(() => undefined);
+        if (raw === undefined) return undefined;
+        try {
+          const parsed = JSON.parse(raw, decodeBytes) as { id?: unknown };
+          return typeof parsed?.id === 'string' && `${fileNameOf(parsed.id)}${HISTORY_SUFFIX}` === name ? parseMetadata(parsed.id, raw, decodeBytes) : undefined;
+        } catch {
+          return undefined;
+        }
+      })
+  );
+  return found.filter((metadata): metadata is SessionMetadata => metadata !== undefined);
+}
+
 /** Options of {@link FileSessionStore}. */
 export interface FileSessionStoreOptions {
   /**
@@ -120,7 +229,7 @@ const LOCK_WAIT_MS = 5_000;
  * const session = agent.session({ id: 'user-42', store });
  * ```
  */
-export class FileSessionStore implements SessionStore {
+export class FileSessionStore implements SessionHistoryStore {
   private readonly dir: string;
   private readonly staleLockMs: number;
 
@@ -164,8 +273,94 @@ export class FileSessionStore implements SessionStore {
   }
 
   async delete(id: string): Promise<void> {
+    await rm(this.historyFor(id).dir, { recursive: true, force: true });
+    await this.deleteTranscript(id);
+  }
+
+  async deleteTranscript(id: string): Promise<void> {
     await rm(this.fileFor(id), { force: true });
     await removeLegacyFile(this.dir, fileNameOf(id), legacyNamesOf(id));
+  }
+
+  private historyFor(id: string): ReturnType<typeof historyPaths> {
+    assertSessionId(id);
+    return historyPaths(this.dir, fileNameOf(id));
+  }
+
+  private async transcriptTime(id: string): Promise<string | undefined> {
+    const found = (await stat(this.fileFor(id)).catch(() => undefined)) ?? (await this.legacyStat(id));
+    return found && new Date(found.mtimeMs).toISOString();
+  }
+
+  private async legacyStat(id: string): Promise<Stats | undefined> {
+    const legacy = await findLegacyFile(this.dir, fileNameOf(id), legacyNamesOf(id));
+    return legacy === undefined ? undefined : stat(legacy).catch(() => undefined);
+  }
+
+  private async withHistoryLock<T>(id: string, task: (paths: ReturnType<typeof historyPaths>) => Promise<T>): Promise<T> {
+    const paths = this.historyFor(id);
+    await ensureHistoryDir(paths.dir);
+    return withFileLock(paths.lock, () => task(paths), { timeoutMs: LOCK_WAIT_MS, staleMs: this.staleLockMs, busyCode: 'LOUSHO_STORAGE_BUSY' });
+  }
+
+  async loadMetadata(id: string): Promise<SessionMetadata | undefined> {
+    const paths = this.historyFor(id);
+    const stored = await readMetaFile(paths.meta, id);
+    if (stored) {
+      const { events } = await readEventLog(paths.events, id);
+      const last = events.length === 0 ? 0 : events[events.length - 1].sequence;
+      return last > stored.lastSequence ? { ...stored, lastSequence: last } : stored;
+    }
+    const time = await this.transcriptTime(id);
+    const { events } = await readEventLog(paths.events, id);
+    if (events.length > 0) {
+      const last = events[events.length - 1];
+      return { ...legacyMetadata(id, events[0].timestamp, last.timestamp), lastSequence: last.sequence, history: time === undefined ? 'complete' : 'partial' };
+    }
+    return time === undefined ? undefined : legacyMetadata(id, time, time);
+  }
+
+  async saveMetadata(id: string, metadata: SessionMetadataInput): Promise<SessionMetadata> {
+    return this.withHistoryLock(id, async (paths) => {
+      const { events } = await readEventLog(paths.events, id);
+      const merged = mergeMetadata(id, await readMetaFile(paths.meta, id), metadata, {
+        hasTranscript: (await this.transcriptTime(id)) !== undefined,
+        lastSequence: events.length === 0 ? 0 : events[events.length - 1].sequence,
+      });
+      await writeMetaFile(paths.meta, merged);
+      return merged;
+    });
+  }
+
+  async appendEvents(id: string, events: readonly SessionEventInput[]): Promise<SessionEvent[]> {
+    return this.withHistoryLock(id, async (paths) => {
+      const log = await readEventLog(paths.events, id);
+      const byId = new Map(log.events.map((event) => [event.id, event]));
+      const last = log.events.length === 0 ? 0 : log.events[log.events.length - 1].sequence;
+      const { results, fresh } = planAppend(id, events, last, (eventId) => byId.get(eventId));
+      if (fresh.length === 0) return results;
+      const hasTranscript = (await this.transcriptTime(id)) !== undefined;
+      let stored = await readMetaFile(paths.meta, id);
+      if (!stored) {
+        stored = mergeMetadata(id, undefined, {}, { hasTranscript, lastSequence: last });
+        await writeMetaFile(paths.meta, stored);
+      }
+      await appendEventLines(paths.events, log, fresh);
+      await writeMetaFile(paths.meta, mergeMetadata(id, stored, {}, { hasTranscript, lastSequence: fresh[fresh.length - 1].sequence }));
+      return results;
+    });
+  }
+
+  async readEvents(id: string, options: SessionReadEventsOptions = {}): Promise<SessionEvent[]> {
+    const { events } = await readEventLog(this.historyFor(id).events, id);
+    const after = options.afterSequence ?? 0;
+    return events.filter((event) => event.sequence > after);
+  }
+
+  async list(options: SessionListOptions = {}): Promise<SessionListPage> {
+    const stored = await listMetaFiles(this.dir);
+    const current = await Promise.all(stored.map((metadata) => this.loadMetadata(metadata.id).catch(() => undefined)));
+    return pageOf(current.filter((metadata): metadata is SessionMetadata => metadata !== undefined), options);
   }
 
   /**

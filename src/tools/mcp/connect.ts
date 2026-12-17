@@ -18,6 +18,7 @@ import { SDKError } from '../../utils/sdkError';
 import { brandClass } from '../../utils/brand';
 import { loadOptionalPeer, MissingPeerDependencyError } from '../../providers/optionalPeer';
 import { loadMcpTools, type McpClientLike } from './McpToolLoader';
+import { transportFetch } from './transportFetch';
 import { assertMcpOAuth, hasMcpOAuth, isMcpAuthError, mcpAuthRequired, mcpFetch, mcpStoreMissing, storeOAuthProvider } from './mcpOAuth';
 
 /**
@@ -55,6 +56,8 @@ export interface ConnectMcpOptions {
    * {@link McpConnections.tools} record (updated in place).
    */
   onToolsChanged?: (tools: Record<string, NamedToolDescriptor>) => void;
+  /** Aborts connecting: a server still starting is stopped and `connectMcp()` rejects. */
+  signal?: AbortSignal;
 }
 
 /** The connected servers returned by {@link connectMcp}. */
@@ -168,7 +171,8 @@ async function openTransport(server: McpServerSpec, authProvider?: OAuthClientPr
       () => import('@modelcontextprotocol/sdk/client/streamableHttp.js')
     );
     // With OAuth, `headers` go only to the server's own origin (mcpFetch), never to its authorization server.
-    const options = authProvider ? { authProvider, fetch: mcpFetch(server) } : { requestInit: { headers: server.headers } };
+    const custom = transportFetch(server);
+    const options = authProvider ? { authProvider, fetch: mcpFetch(server) } : { requestInit: { headers: server.headers }, ...(custom && { fetch: custom }) };
     return new StreamableHTTPClientTransport(new URL(server.url), options);
   }
   const { StdioClientTransport, getDefaultEnvironment } = await loadOptionalPeer(
@@ -212,7 +216,8 @@ class ServerConnection {
     private readonly server: McpServerSpec,
     private readonly lazy: boolean,
     private readonly logger: Logger,
-    private readonly authProvider?: OAuthClientProvider
+    private readonly authProvider?: OAuthClientProvider,
+    private readonly signal?: AbortSignal
   ) {}
 
   /** What the tool descriptors call through: the current client, reconnected if needed. */
@@ -276,7 +281,8 @@ class ServerConnection {
       if ('command' in this.server) watch = watchStdio(transport, this.server.stderr);
       const timeout = this.server.connectTimeoutMs;
       try {
-        await client.connect(transport, timeout === undefined ? undefined : { timeout });
+        this.signal?.throwIfAborted();
+        await client.connect(transport, { ...(timeout !== undefined && { timeout }), ...(this.signal && { signal: this.signal }) });
       } catch (error) {
         // Stop the process (or session) a failed or timed-out start left behind.
         await client.close().catch(() => undefined);
@@ -354,7 +360,7 @@ export async function connectMcp(
 ): Promise<McpConnections> {
   const { lazy = true, onError = 'throw', logger = noopLogger } = options;
   const connections = Object.entries(servers).map(
-    ([name, server]) => new ServerConnection(name, server, lazy, logger, oauthProvider(name, server, options.tokens))
+    ([name, server]) => new ServerConnection(name, server, lazy, logger, oauthProvider(name, server, options.tokens), options.signal)
   );
   const close = async () => {
     await Promise.all(connections.map((connection) => connection.close()));
@@ -376,7 +382,6 @@ export async function connectMcp(
   const add = (connection: ServerConnection, serverTools: Record<string, NamedToolDescriptor>) => {
     const keys: string[] = [];
     for (const [key, tool] of Object.entries(serverTools)) {
-      // Two server names can sanitize to the same prefix (`a.b` and `a_b`); the first server keeps the name.
       if (Object.hasOwn(tools, key)) {
         logger.warn(`connectMcp: MCP server '${connection.name}': skipping tool '${key}', the name is taken by another server`, {
           server: connection.name,

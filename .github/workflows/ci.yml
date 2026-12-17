@@ -107,6 +107,15 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: 'npm'
       - run: npm ci
+      - name: Remove group and world write access from the Node install for the MCP stdio trust gate
+        if: runner.os != 'Windows'
+        run: |
+          # The Node 24 tool cache ships the binary itself as world-writable, so clear the file too.
+          for bin in "$(command -v node)" "$(readlink -f "$(command -v node)")"; do
+            sudo chmod go-w "$bin"
+            d="$(dirname "$bin")"
+            while [ "$d" != "/" ]; do sudo chmod go-w "$d"; d="$(dirname "$d")"; done
+          done
       - run: npm run build -- --no-dts
       # packages/create-lousho's own tests execFileSync its bin/cli.js, which needs ITS dist/index.js too.
       - run: npm run build --workspace=packages/create-lousho
@@ -142,6 +151,11 @@ jobs:
           node-version: '22.19.0'
           cache: 'npm'
       - run: npm ci
+      - name: Remove group and world write access from the Node install for the MCP stdio trust gate
+        if: runner.os != 'Windows'
+        run: |
+          d="$(dirname "$(command -v node)")"
+          while [ "$d" != "/" ]; do sudo chmod go-w "$d"; d="$(dirname "$d")"; done
       # isolated-vm (optional peer, installed here only) rides the same install so it cannot be
       # reverted by a later one. Pinned to 6.2.0: 7.x requires Node >= 24 and this job runs 22.19.0.
       - run: npm install --no-save --save-prod --legacy-peer-deps ai@7 @ai-sdk/openai@4 @ai-sdk/anthropic@4 ollama-ai-provider-v2@4 zod@4 isolated-vm@6.2.0

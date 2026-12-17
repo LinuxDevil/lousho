@@ -63,6 +63,29 @@ export interface PendingApproval {
    * yet. Never saved with the approval.
    */
   sessionId?: string;
+  /** What the approval is bound to; a decision that names another binding is refused as stale. */
+  binding?: ApprovalBinding;
+}
+
+/** The scope an approval binds to: session, tool, canonical resource (tool and arguments hash) and permission policy version. */
+export interface ApprovalBinding {
+  /** The session the paused run belongs to. */
+  sessionId?: string;
+  /** The paused call's tool. */
+  toolName: string;
+  /** A hash of the tool name and its arguments. */
+  resource: string;
+  /** The permission rules' fingerprint at the pause. */
+  policyVersion: string;
+  /** The turn the pause was raised in, from the run's `metadata['lousho.com/turnId']`. */
+  turnId?: string;
+}
+
+export function staleApprovalField(pending: Pick<PendingApproval, 'binding'>, expected: Partial<ApprovalBinding> | undefined): keyof ApprovalBinding | undefined {
+  if (!expected || !pending.binding) return undefined;
+  const fields: (keyof ApprovalBinding)[] = ['sessionId', 'toolName', 'resource', 'policyVersion'];
+  if (pending.binding.turnId !== undefined) fields.push('turnId');
+  return fields.find((field) => expected[field] !== undefined && expected[field] !== pending.binding?.[field]);
 }
 
 /**
@@ -149,6 +172,8 @@ export interface ApprovalDecision {
    * sign-in or a handoff; ignored with `approved: false`.
    */
   args?: Record<string, unknown>;
+  /** The binding the decider was shown; a differing field refuses the decision as stale (`LOUSHO_APPROVAL_STALE`). */
+  binding?: Partial<ApprovalBinding>;
 }
 
 /**
@@ -179,6 +204,10 @@ export interface ExecutionSnapshot {
   /** The call this record decides (one of `approvalGroup`, when the step paused on several). */
   pendingToolCall: PendingApproval;
   steps: number;
+  /** Set on the paused run of a remote sub-agent, whose pending call cannot be decided with edited arguments. */
+  remote?: boolean;
+  /** The fingerprint of the pausing run's own permission rules; a resume under other rules is refused as stale. */
+  policyVersion?: string;
   /**
    * The sessionId the paused AgentExecutor.execute() run was using for
    * durable-execution checkpointing, if any. Recorded so that

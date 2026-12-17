@@ -20,6 +20,7 @@ import {
   markAutomaticDecision,
   PendingApproval,
   ResolvedApproval,
+  staleApprovalField,
   withGroupDecisions,
 } from './ApprovalGate';
 import { validateToolArguments } from './toolArgsValidation';
@@ -34,7 +35,7 @@ import type { AgentConfig } from '../types';
 import { NoopSandbox } from '../security/sandboxCore';
 import { executeToolWithSandboxGuard } from './sandboxGuard';
 import { HookRegistry, type ToolCallHookContext } from './hooks';
-import { runPreToolHooks, type ToolCallOutcome } from './toolCallExecution';
+import { recheckApprovedCall, runPreToolHooks, type ToolCallContext, type ToolCallOutcome } from './toolCallExecution';
 import { activeAgentOf, handOff, handoffNamed, handoffToolRegistry, type HandoffMarker, type ResolvedHandoff } from './handoffRun';
 import { markPropagating, toolErrorMessage } from './propagatingToolError';
 import { ConfigurationError, SDKError } from './errors';
@@ -45,7 +46,7 @@ import { collectToolCalls } from './agentRunState';
 import { replaceToolResult, type ToolCallScope } from './subagentRuntime';
 import type { RunUsage } from '../models/usage';
 import { emptyRunUsage, mergeDelegatedUsage, restoreRunUsage } from './runUsage';
-import { planModeRefusal, reportApprovalExpiry } from './permissions';
+import { permissionPolicyVersion, planModeRefusal, reportApprovalExpiry } from './permissions';
 import { RUN_CODE_TOOL, codeModeOf, nestedToolCaller, withCodeMode } from './codeMode';
 import { withToolSearch } from './toolSearch';
 import { pauseAgain, resumeSubagentCall, type ResumeContext } from './resumeSubagent';
@@ -175,6 +176,22 @@ async function resumeObserved(
   const claimed = await approvalStore.resolve(decision.id);
   if (!claimed) {
     throw new SDKError(`No pending approval found for id '${decision.id}' (unknown or already resolved)`, 'LOUSHO_APPROVAL_NOT_FOUND');
+  }
+  const stale = staleApprovalField(claimed.pending, decision.binding);
+  if (stale) {
+    await approvalStore.save(claimed.pending, claimed.snapshot);
+    throw new SDKError(`The decision on approval '${decision.id}' was made for another ${stale} than the approval is bound to; decide it again.`, 'LOUSHO_APPROVAL_STALE');
+  }
+  const resolvingAgent = observed.currentAgent?.name;
+  const owningAgent = claimed.snapshot.agent.name;
+  const pausedPolicy = claimed.snapshot.policyVersion;
+  if (pausedPolicy !== undefined && pausedPolicy !== permissionPolicyVersion(observed.permissions)) {
+    await approvalStore.save(claimed.pending, claimed.snapshot);
+    throw new SDKError(`Approval '${decision.id}' was paused under other permission rules than this agent's; decide it with the agent that paused.`, 'LOUSHO_APPROVAL_STALE');
+  }
+  if (resolvingAgent && owningAgent && resolvingAgent !== owningAgent) {
+    await approvalStore.save(claimed.pending, claimed.snapshot);
+    throw new SDKError(`Approval '${decision.id}' belongs to agent '${owningAgent}', not '${resolvingAgent}'; decide it with the agent that paused.`, 'LOUSHO_APPROVAL_STALE');
   }
   // A call of a step paused on several - the step runs once the last of them is decided.
   const grouped = (claimed.snapshot.approvalGroup?.length ?? 0) > 1;
@@ -476,6 +493,8 @@ export function resumeRequest(request: ResumeRequest): Promise<ExecutionResult> 
 /** Drift errors of a resume check, which ran before anything of the paused run did. */
 const refusedResumes = new WeakSet<object>();
 
+const editedCalls = new WeakSet<PendingApproval>();
+
 /**
  * `record` with the decision's edited `args` in place of the
  * model's - validated against the tool's schema, and written into the
@@ -485,6 +504,12 @@ const refusedResumes = new WeakSet<object>();
  * arguments the schema refuses, `LOUSHO_CONFIG_INVALID` for a pause whose
  * arguments cannot be edited.
  */
+function pausedRemotely(snapshot: ExecutionSnapshot): boolean {
+  let leaf = snapshot;
+  while (leaf.subagent) leaf = leaf.subagent.snapshot;
+  return leaf.remote === true;
+}
+
 async function withEditedArgs(
   record: ResolvedApproval,
   decision: ApprovalDecision,
@@ -492,7 +517,11 @@ async function withEditedArgs(
   executeOptions: ResumeExecuteOptions
 ): Promise<ResolvedApproval> {
   const { pending, snapshot } = record;
-  if (!decision.approved || decision.args === undefined || snapshot.subagent) return record;
+  if (!decision.approved || decision.args === undefined) return record;
+  if (pausedRemotely(snapshot)) {
+    throw new ConfigurationError(`Approval '${decision.id}' is a remote sub-agent's call, whose arguments cannot be edited: decide it without 'args'.`, 'args');
+  }
+  if (snapshot.subagent) return record;
   const kind = describeApproval(pending).kind;
   if ((kind !== undefined && kind !== 'tool') || handoffNamed(executeOptions, pending.toolName)) {
     throw new ConfigurationError(`Approval '${decision.id}' is a ${kind ?? 'handoff'}, whose arguments cannot be edited: decide it without 'args'.`, 'args');
@@ -503,6 +532,7 @@ async function withEditedArgs(
   const toolDesc = toolRegistry.get(pending.toolName);
   const args = (toolDesc ? await validateToolArguments(pending.toolName, toolDesc, decision.args) : decision.args) as Record<string, unknown>;
   const edited: PendingApproval = { ...pending, args };
+  editedCalls.add(edited);
   const currentMessages = withCallArgs(snapshot.currentMessages, pending.toolCallId, args);
   return { pending: edited, snapshot: { ...snapshot, pendingToolCall: edited, currentMessages } };
 }
@@ -727,6 +757,7 @@ async function runDecidedGroup(ctx: ResumeContext, group: ApprovalGroupMember[],
     let pending = member.pending;
     if (decided.approved && decided.args) {
       pending = { ...pending, args: decided.args };
+      editedCalls.add(pending);
       ctx.messages.splice(0, ctx.messages.length, ...withCallArgs(ctx.messages, pending.toolCallId, decided.args));
     }
     const step = await streamedCall(
@@ -976,6 +1007,11 @@ async function decidedToolMessage(
     const error = `Tool '${toolName}' was denied by plan mode: ${planned}`;
     return { message: toolResultMessage(pending, toolErrorResult({ toolName, error, kind: 'denied', details: { reason: planned } }), true) };
   }
+  const rechecked = await recheckApproved(ctx, pending, handoff ? handoffToolRegistry(executeOptions) : ctx.toolRegistry);
+  if ('rejection' in rechecked) {
+    return { message: toolResultMessage(pending, rechecked.rejection.result, true) };
+  }
+  pending = rechecked.pending;
   if (handoff) return resumeHandoffCall(ctx, pending, handoff);
   // A sub-agent the approved tool starts inherits this resumed run's runtime.
   const scope: ToolCallScope = {
@@ -997,8 +1033,30 @@ async function decidedToolMessage(
     return signInAgain(ctx, pending, error);
   }
   // The transcript remembers the approval, for `once()`; whether a human gave it, and `remember`.
-  const marker = approvalMarker(pending.args, { automatic: isAutomaticDecision(ctx.decision), remember: ctx.decision.remember });
+  const marker = approvalMarker(pending.args, { automatic: isAutomaticDecision(ctx.decision), remember: ctx.decision.remember, policy: permissionPolicyVersion(executeOptions.permissions) });
   return { message: { ...message, metadata: { ...message.metadata, ...marker } } };
+}
+
+async function recheckApproved(
+  ctx: ResumeContext,
+  pending: PendingApproval,
+  toolRegistry: ToolRegistry
+): Promise<{ rejection: ToolCallOutcome } | { pending: PendingApproval }> {
+  const { snapshot, executeOptions } = ctx;
+  const toolCall: ToolCall = { id: pending.toolCallId, type: 'function', function: { name: pending.toolName, arguments: JSON.stringify(pending.args) } };
+  const sessionId = contextSessionIdOf(snapshot);
+  const callCtx: ToolCallContext = {
+    agent: snapshot.agent,
+    toolRegistry,
+    sandbox: executeOptions.sandbox ?? NoopSandbox,
+    messages: ctx.messages,
+    ...(sessionId !== undefined && { sessionId }),
+    ...(executeOptions.principal && { principal: executeOptions.principal }),
+    scope: { runtime: { ...executeOptions, approvalStore: ctx.approvalStore }, toolCallId: pending.toolCallId, execute: ctx.execute },
+  };
+  const checked = await recheckApprovedCall(toolCall, callCtx, pending.args, editedCalls.has(pending));
+  if ('rejection' in checked) return checked;
+  return { pending: checked.args === pending.args ? pending : { ...pending, args: checked.args } };
 }
 
 /**

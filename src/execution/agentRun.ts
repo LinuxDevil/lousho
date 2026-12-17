@@ -43,6 +43,7 @@ import type { AgentDrift } from './agentFingerprint';
 import { isTodoListResult } from '../tools/built-in/todo';
 import { cappedHostedResult, settleHostedFinish } from './hostedToolCalls';
 import { parsePartialJson } from '../utils/partialJson';
+import { scrubSecrets } from './scrubSecrets';
 
 const MODEL_FINISH_REASONS: ReadonlySet<string> = new Set<GenerateResult['finishReason']>([
   'stop',
@@ -237,8 +238,8 @@ export type RunStarter = (wiring: {
 function toEventError(error: unknown): AgentEventError {
   const err = error as { name?: unknown; message?: unknown; code?: unknown } | null | undefined;
   return {
-    name: typeof err?.name === 'string' && err.name ? err.name : 'Error',
-    message: typeof err?.message === 'string' ? err.message : String(error),
+    name: typeof err?.name === 'string' && err.name ? scrubSecrets(err.name) : 'Error',
+    message: scrubSecrets(typeof err?.message === 'string' ? err.message : String(error)),
     ...(typeof err?.code === 'string' && err.code && { code: err.code }),
   };
 }
@@ -351,7 +352,7 @@ class RunEvents {
   private listenerFailed(error: unknown): void {
     if (this.listenerErrorReported) return;
     this.listenerErrorReported = true;
-    console.warn(`[lousho] An onEvent listener threw (${error instanceof Error ? error.message : String(error)}); the run continues. Further listener errors in this run are not reported.`);
+    console.warn(`[lousho] An onEvent listener threw (${scrubSecrets(error instanceof Error ? error.message : String(error))}); the run continues. Further listener errors in this run are not reported.`);
   }
 
   private toolStarted(toolCall: ToolCall, subagent?: SubagentInfo, parent?: string): void {
@@ -411,7 +412,7 @@ class RunEvents {
         type: 'tool.error',
         toolCallId,
         toolName,
-        error: { name: typeof name === 'string' ? name : 'Error', message: outcome.error },
+        error: { name: typeof name === 'string' ? scrubSecrets(name) : 'Error', message: scrubSecrets(outcome.error) },
         durationMs,
         ...parentOf(parent),
       },
@@ -438,7 +439,7 @@ class RunEvents {
       return;
     }
     const message = typeof call.result === 'string' ? call.result : JSON.stringify(cappedHostedResult(call.result));
-    this.emit({ type: 'tool.error', ...base, error: { name: 'HostedToolError', message } }, subagent);
+    this.emit({ type: 'tool.error', ...base, error: { name: 'HostedToolError', message: scrubSecrets(message) } }, subagent);
   }
 
   /**

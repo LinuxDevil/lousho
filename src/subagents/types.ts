@@ -48,7 +48,9 @@ export interface RemoteAgentOptions {
 
 /** A deployed agent usable as a sub-agent; made by `remoteAgent()`. */
 export interface RemoteSubagent {
+  /** Name used in results and errors; defaults to the key in `subagents`. */
   readonly name?: string;
+  /** What the sub-agent is for, shown to the lead model. */
   readonly description: string;
   /**
    * Runs one task and resolves with the remote agent's final text: in a fresh

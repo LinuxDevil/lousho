@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { serveAcp } from '../acp/serveAcp';
@@ -86,7 +87,7 @@ export async function runCodingTask({ root, agent: config, task, verification, s
         if (message.id === 2) input.end();
       },
     });
-    send({ id: 1, method: 'session/new', params: { cwd: root, mcpServers: [] } });
+    send({ id: 1, method: 'session/new', params: { cwd: resolve(root), mcpServers: [] } });
     await serving;
     if (!outcome) {
       signal?.throwIfAborted();

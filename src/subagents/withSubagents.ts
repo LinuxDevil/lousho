@@ -18,13 +18,14 @@ import { runSubagent, type SubagentSpec } from '../execution/delegation';
 import { bindToolCallScope, extendAgent, SubagentApprovalPause, subagentBudget, toolCallScopeOf } from '../execution/subagentRuntime';
 import { isPropagatingToolError } from '../execution/propagatingToolError';
 import type { ExecuteOptions, ExecutionResult } from '../execution/AgentExecutor';
-import type { RemoteSubagent, SubagentCatalog, SubagentSummary, Subagents } from './types';
+import type { RemoteRunOptions, RemoteSubagent, SubagentCatalog, SubagentSummary, Subagents } from './types';
 import { isRemoteSubagent } from './remoteAgent';
 import { anyError } from '../utils/zodCompat';
 import { BackgroundTasks, subagentOptionsOf, withSubagentOptions, type BackgroundTaskView, type SubagentOptions } from './backgroundTasks';
 import { busy, taskNotFound, TaskSessions, type TaskMode, type TaskRecord } from './taskSessions';
 import { SDKError } from '../execution/errors';
-import { allowInPlanMode, PLAN_MODE_REASON, permissionModeOf } from '../execution/permissions';
+import { allowInPlanMode, hasHardRestriction, isBoundByLeadPermissions, LEAD_PERMISSIONS, PLAN_MODE_REASON, permissionModeOf } from '../execution/permissions';
+import { scrubSecrets } from '../execution/scrubSecrets';
 import { toolFailure } from '../tools/built-in/toolFailure';
 import { fromEventUsage, remoteModelKey, usageSince } from '../execution/runUsage';
 import type { RunUsage } from '../models/usage';
@@ -313,6 +314,11 @@ async function runRemoteTask(remote: RemoteSubagent, args: TaskArgs, toolOptions
   // A deployed sub-agent runs under its own server's permissions, so it cannot be held to the lead's mode.
   const mode = scope ? permissionModeOf(scope.runtime) : 'default';
   if (mode === 'plan') throw toolFailure(`${PLAN_MODE_REASON} The sub-agent '${args.agent}' is deployed elsewhere and does not inherit plan mode.`);
+  const leadPermissions = scope?.runtime.permissions;
+  const bounded = isBoundByLeadPermissions(remote);
+  if (!bounded && hasHardRestriction(leadPermissions)) {
+    throw toolFailure(`The lead's permission rules deny or ask for some calls, and the sub-agent '${args.agent}' runs under its own permissions, which cannot be held to them.`);
+  }
   const paused = scope?.resume && { snapshot: scope.resume.suspension.snapshot, decision: scope.resume.decision };
   const sessionId = paused?.snapshot.sessionId ?? task.remoteSessionId ?? newId('task');
   await task.save({ messages: [], remoteSessionId: sessionId });
@@ -328,11 +334,15 @@ async function runRemoteTask(remote: RemoteSubagent, args: TaskArgs, toolOptions
     reportUsage?.(usageSince(reported, paused ? paused.snapshot.usage : undefined));
   };
   try {
-    return await remote.run(args.prompt, { name: args.agent, signal: toolOptions?.abortSignal, sessionId, taskId: task.taskId, pausable, decision, onUsage });
+    const runOptions: RemoteRunOptions = { name: args.agent, signal: toolOptions?.abortSignal, sessionId, taskId: task.taskId, pausable, decision, onUsage };
+    if (bounded && leadPermissions) Object.assign(runOptions, { [LEAD_PERMISSIONS]: leadPermissions });
+    const text = await remote.run(args.prompt, runOptions);
+    return typeof text === 'string' ? scrubSecrets(text) : text;
   } catch (error) {
     if (error instanceof SubagentApprovalPause) {
       error.resumeArgs = { taskId: task.taskId };
       error.snapshot.usage = reported;
+      error.snapshot.remote = true;
     }
     throw error;
   }

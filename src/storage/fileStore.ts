@@ -48,7 +48,7 @@ import {
   type CheckpointStore,
 } from '../execution/checkpoint';
 import { ConfigurationError, SDKError } from '../execution/errors';
-import { FileSessionStore } from '../session/sessionStore';
+import { FileSessionStore, HISTORY_SUFFIX } from '../session/sessionStore';
 import { decodeBytes, encodeBytes } from './jsonBytes';
 import type { AgentStore } from './agentStore';
 import { caseSafeName, findLegacyFile, idFromCaseSafeName, removeLegacyFile } from './fileNames';
@@ -541,6 +541,28 @@ async function removeStale(dir: string, cutoff: number, keep: Set<string>): Prom
   return removed;
 }
 
+async function removeStaleHistory(dir: string, cutoff: number, keep: Set<string>): Promise<void> {
+  let names: string[];
+  try {
+    names = (await readdir(dir)).filter((name) => name.endsWith(HISTORY_SUFFIX));
+  } catch (error) {
+    if (isMissing(error)) return;
+    throw error;
+  }
+  const writtenAt = (file: string): Promise<number> => stat(file).then((found) => found.mtimeMs, () => 0);
+  for (const entry of names) {
+    const name = entry.slice(0, -HISTORY_SUFFIX.length);
+    if (keep.has(name)) continue;
+    const written = Math.max(
+      await writtenAt(join(dir, entry, 'meta.json')),
+      await writtenAt(join(dir, entry, 'events.ndjson')),
+      await writtenAt(join(dir, `${name}.json`))
+    );
+    if (written >= cutoff) continue;
+    await rm(join(dir, entry), { recursive: true, force: true });
+  }
+}
+
 /**
  * The ids a paused run needs (see {@link FileStore.prune}): the run each
  * pending approval's snapshot names, every checkpoint that waits on a pending
@@ -603,8 +625,10 @@ export function fileStore(dir: string, options: FileStoreOptions = {}): FileStor
       const paused = await pausedRuns(root);
       const keepRuns = namesOf(paused.runs);
       const checkpointHistory = await removeStale(join(root, 'checkpoint-history'), cutoff, keepRuns);
+      const sessions = await removeStale(join(root, 'sessions'), cutoff, namesOf(paused.sessions));
+      await removeStaleHistory(join(root, 'sessions'), cutoff, namesOf(paused.sessions));
       return {
-        sessions: await removeStale(join(root, 'sessions'), cutoff, namesOf(paused.sessions)),
+        sessions,
         checkpoints: await removeStale(join(root, 'checkpoints'), cutoff, keepRuns),
         checkpointHistory,
         oauthPending: await tokenBackend.removeExpiredPending(),
